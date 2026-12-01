@@ -38,7 +38,7 @@ cl() {
 chat() {
     emulate -L zsh
 
-    local model="gpt-6.2-sol"
+    local model="gpt-6.1-sol"
 
     if (( $# > 0 )); then
         if [[ "$1" == "--" ]]; then
@@ -60,8 +60,6 @@ chat() {
         --dangerously-bypass-approvals-and-sandbox \
         --model "$model" \
         -c model_reasoning_effort=max \
-        -c model_context_window=1000000 \
-        -c model_auto_compact_token_limit=900000 \
         "$@"
 }
 
