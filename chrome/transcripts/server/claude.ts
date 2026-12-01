@@ -1,7 +1,8 @@
 import { readdir, stat } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, join } from "node:path"
-import type { Item, NoteKind, Reader, SessionMeta, ToolItem } from "./types"
+import { artifactsIn, collect, named } from "./artifacts"
+import type { Artifact, Item, NoteKind, Reader, SessionMeta, ToolItem } from "./types"
 import { Tail, capPatch, firstLine, lastMatch, parse, unquote } from "./util"
 
 export const ROOT = join(homedir(), ".claude", "projects")
@@ -111,7 +112,7 @@ export async function list(): Promise<SessionMeta[]> {
     dirs.map(async (dir) => {
       const names = await readdir(join(ROOT, dir)).catch(() => [] as string[])
       for (const name of names) {
-        if (!name.endsWith(".jsonl")) continue
+        if (!name.endsWith(".jsonl") || name.includes(".orphaned-")) continue
         const path = join(ROOT, dir, name)
         const s = await stat(path).catch(() => undefined)
         if (!s?.size) continue
@@ -119,6 +120,7 @@ export async function list(): Promise<SessionMeta[]> {
         let hit = peeked.get(path)
         if (hit?.key !== key) {
           hit = { key, meta: await peek(path, s.size, s.mtimeMs) }
+          hit.meta.artifacts = await artifactsIn(path, s.size).catch(() => undefined)
           peeked.set(path, hit)
         }
         out.push(hit.meta)
@@ -141,6 +143,7 @@ export function open(path: string, id: string, sessionPath = path): Reader {
   const unlinked = new Set<string>()
   const metaFiles = new Set<string>()
   const subagents = join(sessionPath.replace(/\.jsonl$/, ""), "subagents")
+  const published = new Map<string, Artifact>()
   let touched = new Map<string, Item>()
   let metaChanged = false
 
@@ -253,13 +256,20 @@ export function open(path: string, id: string, sessionPath = path): Reader {
         items.clear()
         unlinked.clear()
         metaFiles.clear()
+        published.clear()
       }
+      let republished = false
       for (const line of lines) {
+        if (collect(line, published)) republished = true
         if (!RELEVANT.test(line)) continue
         const rec = parse(line)
         if (rec) handle(rec)
       }
       if (unlinked.size) await link()
+      if (republished) {
+        meta.artifacts = await named(published)
+        metaChanged = true
+      }
       const s = await stat(path).catch(() => undefined)
       if (s && s.mtimeMs !== meta.updatedAt) setMeta("updatedAt", s.mtimeMs)
       return { items: [...touched.values()], meta: metaChanged, reset }

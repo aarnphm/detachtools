@@ -47,7 +47,7 @@ async function scan() {
       const delta: SessionsDelta = { upsert: [], remove: [] }
       for (const [k, m] of next) {
         const old = sessions.get(k)
-        if (!old || old.updatedAt !== m.updatedAt || old.title !== m.title) delta.upsert.push(m)
+        if (!old || old.updatedAt !== m.updatedAt || old.title !== m.title || old.artifacts?.length !== m.artifacts?.length) delta.upsert.push(m)
       }
       for (const k of sessions.keys()) if (!next.has(k)) delta.remove.push(k)
       sessions = next

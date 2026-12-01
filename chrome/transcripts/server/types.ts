@@ -1,5 +1,13 @@
 export type Source = "claude" | "argon" | "codex"
 
+export interface Artifact {
+  id: string
+  url: string
+  file: string
+  title: string
+  version: number
+}
+
 export interface SessionMeta {
   source: Source
   id: string
@@ -10,6 +18,7 @@ export interface SessionMeta {
   branch?: string
   model?: string
   parent?: string
+  artifacts?: Artifact[]
 }
 
 export interface Hunk {

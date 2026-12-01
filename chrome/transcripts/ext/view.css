@@ -389,9 +389,55 @@ input {
   align-items: center;
 }
 
-.src-cell .src {
-  margin-right: 0.75ch;
+.src-cell .src,
+.arts .src {
   vertical-align: -0.125rem;
+}
+
+.arts .src {
+  margin-right: 0.75ch;
+  fill: var(--darkgray);
+}
+
+.sess-art {
+  display: flex;
+  align-items: center;
+  gap: 1ch;
+  overflow: hidden;
+  color: var(--darkgray);
+  font: var(--meta) / 1.5 var(--code);
+  white-space: nowrap;
+}
+
+.sess-art .art {
+  min-width: 3ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.sess-art .art + .art::before,
+.arts .art + .art::before {
+  content: "· ";
+  color: var(--darkgray);
+}
+
+.arts .art {
+  color: inherit;
+  text-decoration: none;
+}
+
+.arts .art:focus-visible {
+  outline-offset: 1px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .sess-art .art:hover,
+  .arts .art:hover {
+    color: var(--dark);
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
 }
 
 .live {

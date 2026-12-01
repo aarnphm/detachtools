@@ -388,6 +388,20 @@ def main() -> int:
         page.screenshot(path=str(OUT / "17-turn-source.png"))
         page.keyboard.press("Escape")
 
+        # A published artifact is linked from the header, and the source shows as a mark without its word.
+        published = OUT / "fixture" / "pages" / "index.html"
+        published.parent.mkdir(parents=True, exist_ok=True)
+        published.write_text("<!doctype html><title>File count study</title><p>3 files</p>")
+        with fixture.open("a") as f:
+            f.write(record("assistant", "a6", [{"type": "tool_use", "id": "toolu_art", "name": "Artifact", "input": {"file_path": str(published)}}]))
+            f.write(record("user", "r4", [{"type": "tool_result", "tool_use_id": "toolu_art", "content": f"Published {published} at https://claude.ai/artifact/E2Efixture0000000000000 (Version 2, version id 1-a)"}]))
+        page.wait_for_selector("#readout .arts a", timeout=6000)
+        link = page.evaluate("() => { const a = document.querySelector('#readout .arts a'); return [a.textContent, a.href, a.target] }")
+        check("a published artifact is linked from the header by its page title", link == ["File count study", "https://claude.ai/artifact/E2Efixture0000000000000", "_blank"], str(link))
+        cell = page.evaluate("() => { const c = document.querySelector('#readout .src-cell'); return [c.textContent.trim(), c.querySelector('svg')?.getAttribute('aria-label')] }")
+        check("the header names the source by its mark alone", cell == ["claude", "claude"], str(cell))
+        page.screenshot(path=str(OUT / "18-artifacts.png"))
+
         # Open an older-style structured edit in its own transcript.
         edit = OUT / "fixture" / "edit.jsonl"
         file = str(VAULT / "code sample.ts")

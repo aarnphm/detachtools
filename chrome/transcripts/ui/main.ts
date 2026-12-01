@@ -1,5 +1,5 @@
 import type { SessionHit } from "../server/search"
-import type { Item, SessionMeta, SessionsDelta, Snapshot, Source } from "../server/types"
+import type { Artifact, Item, SessionMeta, SessionsDelta, Snapshot, Source } from "../server/types"
 import { h } from "./dom"
 import { setupPanel } from "./panel"
 import { setupSearch } from "./search"
@@ -190,7 +190,7 @@ const contentHit = (m: SessionMeta) => (contentQuery === find.value.trim() ? con
 function visible(): SessionMeta[] {
   const q = find.value.trim().toLowerCase()
   return [...sessions.values()]
-    .filter((m) => (source === "all" || m.source === source) && (!q || `${m.title} ${m.id} ${m.cwd ?? ""} ${m.source}`.toLowerCase().includes(q) || contentHit(m)))
+    .filter((m) => (source === "all" || m.source === source) && (!q || `${m.title} ${m.id} ${m.cwd ?? ""} ${m.source} ${(m.artifacts ?? []).map((a) => `${a.title} ${a.id} ${a.file}`).join(" ")}`.toLowerCase().includes(q) || contentHit(m)))
     .sort((a, b) => b.updatedAt - a.updatedAt)
 }
 
@@ -219,6 +219,14 @@ function searchContent() {
     contentBusy = false
     renderRail()
   }, 200)
+}
+
+function artifactLink(a: Artifact): HTMLElement {
+  return h("span", { class: "art", role: "link", "data-href": a.url, title: `${rel(a.file)} · version ${a.version} · opens ${a.url}` }, a.title)
+}
+
+function artifactLine(artifacts: Artifact[]): HTMLElement {
+  return h("span", { class: "sess-art" }, sourceIcon("artifact", artifacts.length === 1 ? "artifact" : `${artifacts.length} artifacts`), ...artifacts.map(artifactLink))
 }
 
 function renderRail() {
@@ -254,10 +262,10 @@ function renderRail() {
           ? h("span", { class: "live" }, "live")
           : h("time", { datetime: new Date(m.updatedAt).toISOString(), title: stamp(m.updatedAt) }, age(m.updatedAt, now)),
     )
-    if (hit) {
-      const line = row.children[2] ?? row.appendChild(h("span", { class: "sess-hit" }))
-      line.textContent = hit.snippet
-    } else row.children[2]?.remove()
+    row.querySelector(".sess-hit")?.remove()
+    row.querySelector(".sess-art")?.remove()
+    if (m.artifacts?.length) row.append(artifactLine(m.artifacts))
+    if (hit) row.append(h("span", { class: "sess-hit" }, hit.snippet))
     if (current && key === keyOf(current)) row.setAttribute("aria-current", "page")
     else row.removeAttribute("aria-current")
     nodes.push(row)
@@ -288,10 +296,18 @@ function renderBar() {
     value ? h("div", extra, h("dt", { class: "sr" }, name), h("dd", { title: value }, value)) : ""
   const live = isLive()
   readout.replaceChildren(
-    h("div", null, h("dt", { class: "sr" }, "source"), h("dd", { class: "src-cell" }, sourceIcon(meta.source), meta.source)),
+    h("div", null, h("dt", { class: "sr" }, "source"), h("dd", { class: "src-cell" }, sourceIcon(meta.source))),
     cell("directory", meta.cwd ? rel(meta.cwd) : undefined),
     cell("branch", meta.branch && meta.branch !== "HEAD" ? meta.branch : undefined),
     cell("model", meta.model),
+    meta.artifacts?.length
+      ? h(
+          "div",
+          { class: "arts" },
+          h("dt", { class: "sr" }, "artifacts"),
+          h("dd", null, sourceIcon("artifact", "artifacts"), ...meta.artifacts.map((a) => h("a", { class: "art", href: a.url, target: "_blank", rel: "noopener", title: `${rel(a.file)} · version ${a.version}` }, a.title))),
+        )
+      : "",
     cell("turns", `${tx.turns} ${tx.turns === 1 ? "turn" : "turns"}`),
     cell("tool calls", `${tx.steps} ${tx.steps === 1 ? "tool call" : "tool calls"}`),
     h(
@@ -680,6 +696,12 @@ document.addEventListener("click", (event) => {
   const noteLink = origin.closest<HTMLElement>(".notelink")
   if (noteLink) {
     return panel.open({ kind: "note", target: noteLink.dataset.note ?? "", anchor: noteLink.dataset.anchor, from: noteLink.closest<HTMLElement>("[data-path]")?.dataset.path })
+  }
+  const art = origin.closest<HTMLElement>(".sess-art .art")
+  if (art) {
+    event.preventDefault()
+    window.open(art.dataset.href, "_blank", "noopener")
+    return
   }
   const raw = origin.closest<HTMLElement>(".turn-raw")
   if (raw && tx.el.contains(raw)) return panel.open({ kind: "raw", turn: Number(raw.dataset.turn) })

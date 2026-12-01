@@ -53,6 +53,8 @@ To run the server by hand: `bun server/main.ts`. `--watch` rebuilds the page whe
 
 In the session list each row shows the mark of its source (Claude, OpenAI for Codex, Gemini for Argon; the paths are in `ui/icons.ts`, from simple-icons 13.21.0) and the session's directory as a path from `~`. A path too long for the row loses its start, so the last folders stay readable.
 
+A Claude session that published an artifact shows it under its row and in the header of the open session, named by the `<title>` of the published file (the folder name when the file is gone). A click opens it on claude.ai in a new tab, and the list filter matches the artifact's title, id and file path. The server finds these in `server/artifacts.ts` from the `Published <file> at https://claude.ai/artifact/<id>` tool results, and reads only the bytes added since its last look. A file named `<id>.orphaned-<n>.jsonl` holds a title and no conversation, and is left out of the list.
+
 A path to any `.jsonl` or `.db` transcript opens the same way as an id. Ids match from their first four characters.
 
 ## Live updates
