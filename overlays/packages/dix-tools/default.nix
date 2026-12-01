@@ -17,6 +17,8 @@
   nix,
   git,
   python3,
+  rsync,
+  uv,
   jq,
   zsh,
   apt,
@@ -39,6 +41,18 @@ in {
       };
     }
     ./aws-credentials.sh;
+
+  agent-history-sync =
+    writeProgram "agent-history-sync" {
+      inherit version;
+      replacements = {
+        python3 = getExe python3;
+        uv = getExe uv;
+        rsync = getExe rsync;
+        git = getExe git;
+      };
+    }
+    ./agent-history-sync.py;
 
   bootstrap =
     writeProgram "bootstrap" {
