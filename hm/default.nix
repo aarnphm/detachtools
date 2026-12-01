@@ -409,7 +409,7 @@ in {
         o = "opencode";
         obs = "obsidian";
         ki = "kimi --thinking --yolo";
-        auto-commit = ''argon --stream-format human --flash --conversation e7e9b4b6-b734-4927-a9a0-05927db22cb2 "now look at the current staged files, and with all of the changes from both Argon/Gemini Flash, Astra/Sol, and Opus/Haiku/Sonnet, Grok 4.7/Composer please write atomic commits following conventional commits for better history tracking here"'';
+        auto-commit = ''argon --stream-format human --model gemini-4-carbon-low --conversation e7e9b4b6-b734-4927-a9a0-05927db22cb2 "now look at the current staged files, and with all of the changes from both Argon/Gemini Flash, Astra/Sol, and Opus/Haiku/Sonnet, Grok 4.7/Composer please write atomic commits following conventional commits for better history tracking here"'';
 
         # git
         g = lib.getExe pkgs.git;
