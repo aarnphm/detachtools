@@ -31,6 +31,10 @@
         nixpkgs.follows = "nixpkgs";
       };
     };
+    rex = {
+      url = "https://pkgs.superlogical.com/rex/nix/snapshot.tar.gz";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   # meta function: https://github.com/NixOS/nixpkgs/blob/master/lib/meta.nix
@@ -131,16 +135,54 @@
           bentoml.user = "aarnphm";
         };
 
-      homeConfigurations = builtins.listToAttrs (builtins.map (
-        user: {
-          name = user;
-          value = home-manager.lib.homeManagerConfiguration rec {
-            pkgs = forPackages "x86_64-linux";
-            extraSpecialArgs = {inherit self inputs pkgs user;};
-            modules = [./hm];
-          };
-        }
-      ) ["aarnphm" "paperspace" "ubuntu" "root"]);
+      homeConfigurations =
+        nixpkgs.lib.mapAttrs (
+          configName: {
+            user,
+            system ? "x86_64-linux",
+            gitSigningKey ? null,
+            claudeAutoCompactWindow ? null,
+            enableOpam ? false,
+            rexServer ? false,
+            rexSshGuard ? true,
+          }:
+            home-manager.lib.homeManagerConfiguration rec {
+              pkgs = forPackages system;
+              extraSpecialArgs = {inherit self inputs pkgs user enableOpam;};
+              modules = [
+                ./hm
+                inputs.rex.homeManagerModules.default
+                ({config, ...}: {
+                  targets.genericLinux.enable = true;
+                  programs.rex.enable = true;
+                  services.rex.enable = rexServer;
+                  programs.rex.sshGuard = rexSshGuard;
+                  git = nixpkgs.lib.optionalAttrs (gitSigningKey != null) {signingKey = gitSigningKey;};
+                  home = {
+                    sessionPath = ["/nix/var/nix/profiles/default/bin"];
+                    sessionVariables =
+                      {
+                        TERMINFO_DIRS = "${config.home.profileDirectory}/share/terminfo:/etc/terminfo:/lib/terminfo:/usr/share/terminfo";
+                      }
+                      // nixpkgs.lib.optionalAttrs (claudeAutoCompactWindow != null) {
+                        CLAUDE_CODE_AUTO_COMPACT_WINDOW = claudeAutoCompactWindow;
+                      };
+                  };
+                })
+              ];
+            }
+        ) (
+          nixpkgs.lib.genAttrs ["aarnphm" "paperspace" "ubuntu" "root"] (user: {inherit user;})
+          // {
+            ubuntu-nv = {
+              user = "aapham";
+              gitSigningKey = "AAA80A6DDDB165C0";
+              claudeAutoCompactWindow = 324000;
+              rexServer = true;
+              rexSshGuard = false;
+            };
+          }
+        );
     } (
       builtins.map (
         system: let

@@ -59,7 +59,7 @@ zstyle ':fzf-tab:complete:(\\|*/|)(j|__zoxide_z):*' fzf-preview '_fzf_complete_r
 zstyle ':completion:*:functions' ignored-patterns '(_*|pre(cmd|exec)|prompt_*)'
 
 zstyle ':completion:*:*:kill:*:processes' list-colors '=(#b) #([0-9]#) ([0-9a-z-]#)*=01;34=0=01'
-zstyle ':completion:*:*:*:*:processes' command "ps -u `whoami` -o pid,user,comm -w -w"
+zstyle ':completion:*:*:*:*:processes' command "ps -u $UID -o pid,user,comm -w -w"
 
 zstyle ':completion:*' users off
 

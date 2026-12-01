@@ -8,7 +8,7 @@ We use alejandra and statix for format and lint respectively.
 Build commands:
 
 - Darwin: `sudo nix run nix-darwin/master#darwin-rebuild -- switch --flake ".#appl-mbp16" -v --show-trace -L` (`.#appl-nv` on the NVIDIA Mac)
-- Linux: `nix run home-manager -- switch --flake .#ubuntu --show-trace -L`
+- Linux: `nix run home-manager -- switch --flake .#ubuntu --show-trace -L` (`.#ubuntu-nv -b backup-from-hm` on the NVIDIA Ubuntu box)
 
 Lint commands:
 

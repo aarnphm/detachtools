@@ -188,6 +188,7 @@
           "/opt/homebrew/opt/ruby"
           "/opt/zerobrew/prefix"
           "${config.home.homeDirectory}/.opencode"
+          "${config.home.homeDirectory}/.npm-global"
         ])
         "$PATH"
       ];
