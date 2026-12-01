@@ -81,6 +81,7 @@
             enableSbx ? false,
             gitSigningKey ? null,
             claudeAutoCompactWindow ? null,
+            agentHistoryHosts ? [],
           }:
             nix-darwin.lib.darwinSystem rec {
               system = "aarch64-darwin";
@@ -95,6 +96,7 @@
                     users."${user}" = {
                       imports = [./hm];
                       git = nixpkgs.lib.optionalAttrs (gitSigningKey != null) {signingKey = gitSigningKey;};
+                      agentHistorySync.hosts = agentHistoryHosts;
                       home.sessionVariables = nixpkgs.lib.optionalAttrs (claudeAutoCompactWindow != null) {
                         CLAUDE_CODE_AUTO_COMPACT_WINDOW = claudeAutoCompactWindow;
                       };
@@ -131,6 +133,7 @@
             enableSbx = true;
             gitSigningKey = "AAA80A6DDDB165C0";
             claudeAutoCompactWindow = 324000;
+            agentHistoryHosts = ["ubuntu-nv"];
           };
           bentoml.user = "aarnphm";
         };
@@ -145,6 +148,7 @@
             enableOpam ? false,
             rexServer ? false,
             rexSshGuard ? true,
+            agentHistoryHosts ? [],
           }:
             home-manager.lib.homeManagerConfiguration rec {
               pkgs = forPackages system;
@@ -157,6 +161,7 @@
                   programs.rex.enable = true;
                   services.rex.enable = rexServer;
                   programs.rex.sshGuard = rexSshGuard;
+                  agentHistorySync.hosts = agentHistoryHosts;
                   git = nixpkgs.lib.optionalAttrs (gitSigningKey != null) {signingKey = gitSigningKey;};
                   home = {
                     sessionPath = ["/nix/var/nix/profiles/default/bin"];
@@ -180,6 +185,7 @@
               claudeAutoCompactWindow = 324000;
               rexServer = true;
               rexSshGuard = false;
+              agentHistoryHosts = ["."];
             };
           }
         );
