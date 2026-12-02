@@ -20,9 +20,14 @@ zstyle ':completion:*:descriptions' format '[%d]'
 
 _dixCompletionDir="${${(%):-%x}:h}"
 _dixSiteFunctionsDir="$_dixCompletionDir/site-functions"
+_dixAgentsCompletionsDir="${WORKSPACE:-$HOME/workspace}/agents/tools/completions"
 
 if [[ -d "$_dixSiteFunctionsDir" && ${fpath[(Ie)$_dixSiteFunctionsDir]} -eq 0 ]]; then
   fpath=("$_dixSiteFunctionsDir" "${fpath[@]}")
+fi
+
+if [[ -d "$_dixAgentsCompletionsDir" && ${fpath[(Ie)$_dixAgentsCompletionsDir]} -eq 0 ]]; then
+  fpath=("$_dixAgentsCompletionsDir" "${fpath[@]}")
 fi
 
 zstyle ':fzf-tab:*' switch-group '[' ']'
@@ -77,6 +82,11 @@ _dix_register_completions() {
   compdef _codex cha
   compdef _chat ch
   compdef _awake awake
+
+  if [[ -r "${WORKSPACE:-$HOME/workspace}/agents/tools/completions/_agents_sync" ]]; then
+    autoload -Uz _agents_sync
+    compdef _agents_sync s
+  fi
 }
 
 if ! _dix_register_completions; then
@@ -90,4 +100,4 @@ if ! _dix_register_completions; then
   add-zsh-hook precmd _dix_register_completions_once 2> /dev/null || true
 fi
 
-unset _dixCompletionDir _dixSiteFunctionsDir
+unset _dixCompletionDir _dixSiteFunctionsDir _dixAgentsCompletionsDir

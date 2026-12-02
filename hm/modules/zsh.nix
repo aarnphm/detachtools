@@ -152,6 +152,7 @@ in {
           "${pkgs.worktree-manager}/share/zsh/site-functions"
           "${pkgs.zsh-dix}/share/zsh/site-functions"
           "${pkgs.zsh-completions}/share/zsh/site-functions"
+          "${config.home.sessionVariables.WORKSPACE}/agents/tools/completions"
           "${config.home.homeDirectory}/.stripe"
         ];
       in
