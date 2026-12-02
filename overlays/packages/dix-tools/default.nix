@@ -42,6 +42,42 @@ in {
     }
     ./aws-credentials.sh;
 
+  activate-box = let
+    script =
+      writeProgram "activate-box" {
+        inherit version;
+        replacements = {
+          python3 = getExe python3;
+          uv = getExe uv;
+        };
+      }
+      ./activate-box.py;
+  in
+    stdenv.mkDerivation {
+      pname = "activate-box";
+      inherit version;
+
+      dontUnpack = true;
+
+      installPhase = ''
+        runHook preInstall
+
+        install -Dm755 ${script}/bin/activate-box $out/bin/activate-box
+        install -Dm644 ${./activate-box-completion.zsh} \
+          $out/share/zsh/site-functions/_activate-box
+
+        runHook postInstall
+      '';
+
+      meta = with lib; {
+        description = "Open ssh ControlMaster sockets for every multiplexed host in ~/.ssh/config";
+        homepage = "https://github.com/aarnphm/detachtools";
+        maintainers = with maintainers; [aarnphm];
+        platforms = platforms.unix;
+        mainProgram = "activate-box";
+      };
+    };
+
   agent-history-sync =
     writeProgram "agent-history-sync" {
       inherit version;

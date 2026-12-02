@@ -113,6 +113,7 @@
     cloudflared
 
     # packages overlays
+    activate-box
     git-forest
     unicopy
     lambda
