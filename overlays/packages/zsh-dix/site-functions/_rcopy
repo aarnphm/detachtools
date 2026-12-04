@@ -1,0 +1,3 @@
+#compdef rcopy
+
+_arguments '(-h --help)'{-h,--help}'[show usage]'

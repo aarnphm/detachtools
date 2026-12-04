@@ -6,6 +6,25 @@ path() {
     fi
 }
 
+rcopy() {
+    emulate -L zsh
+    setopt pipefail
+
+    if (( $# > 0 )); then
+        if (( $# == 1 )) && [[ "$1" == -h || "$1" == --help ]]; then
+            print -r -- 'usage: rcopy [-h|--help] < file'
+            print -r -- 'Copy stdin to the terminal client clipboard using OSC 52.'
+            return 0
+        fi
+        print -u2 'usage: rcopy [-h|--help] < file'
+        return 2
+    fi
+
+    local encoded
+    encoded=$(command base64 | command tr -d '\r\n') || return
+    printf '\033]52;c;%s\a' "$encoded" > /dev/tty
+}
+
 cl() {
     emulate -L zsh
 

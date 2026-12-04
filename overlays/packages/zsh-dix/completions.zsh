@@ -76,12 +76,13 @@ zstyle -e ':completion:*:(ssh|scp|sftp|rsh|rsync):hosts' hosts 'reply=(${=${${(f
 _dix_register_completions() {
   (( $+functions[compdef] )) || return 1
 
-  autoload -Uz _claude _cl _chat _awake
+  autoload -Uz _claude _cl _chat _awake _rcopy
   compdef _claude claude
   compdef _cl cl
   compdef _codex cha
   compdef _chat ch
   compdef _awake awake
+  compdef _rcopy rcopy
 
   if [[ -r "${WORKSPACE:-$HOME/workspace}/agents/tools/completions/_agents_sync" ]]; then
     autoload -Uz _agents_sync
