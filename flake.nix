@@ -149,6 +149,7 @@
             rexServer ? false,
             rexSshGuard ? true,
             agentHistoryHosts ? [],
+            forwardGpgAgent ? false,
           }:
             home-manager.lib.homeManagerConfiguration rec {
               pkgs = forPackages system;
@@ -163,6 +164,7 @@
                   programs.rex.sshGuard = rexSshGuard;
                   agentHistorySync.hosts = agentHistoryHosts;
                   git = nixpkgs.lib.optionalAttrs (gitSigningKey != null) {signingKey = gitSigningKey;};
+                  gpg.forwardedAgentHome = nixpkgs.lib.mkIf forwardGpgAgent "${config.programs.gpg.homedir}/forwarded";
                   home = {
                     sessionPath = ["/nix/var/nix/profiles/default/bin"];
                     sessionVariables =
@@ -185,6 +187,7 @@
               claudeAutoCompactWindow = 324000;
               rexServer = true;
               rexSshGuard = false;
+              forwardGpgAgent = true;
               agentHistoryHosts = ["."];
             };
           }

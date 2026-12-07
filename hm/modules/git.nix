@@ -263,7 +263,29 @@ in {
         signing = {
           key = config.git.signingKey;
           format = "openpgp";
-          signer = getExe config.programs.gpg.package;
+          signer =
+            if config.gpg.forwardedAgentHome == null
+            then getExe config.programs.gpg.package
+            else
+              getExe (pkgs.writeShellScriptBin "gpg-sign" ''
+                for argument in "$@"; do
+                  case "$argument" in
+                    --verify)
+                      exec ${getExe config.programs.gpg.package} "$@"
+                      ;;
+                  esac
+                done
+                forwardedAgentSocket=$(${config.programs.gpg.package}/bin/gpgconf \
+                  --homedir ${lib.escapeShellArg config.gpg.forwardedAgentHome} --list-dirs agent-socket)
+                if ${config.programs.gpg.package}/bin/gpg-connect-agent \
+                  --raw-socket "$forwardedAgentSocket" \
+                  --no-autostart /bye >/dev/null 2>&1; then
+                  exec ${getExe config.programs.gpg.package} \
+                    --homedir ${lib.escapeShellArg config.gpg.forwardedAgentHome} \
+                    --no-autostart "$@"
+                fi
+                exec ${getExe config.programs.gpg.package} "$@"
+              '');
           signByDefault = false;
         };
         ignores = [

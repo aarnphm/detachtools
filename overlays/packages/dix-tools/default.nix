@@ -9,7 +9,7 @@
   runCommand,
   coreutils,
   gh,
-  unzip,
+  gnupg,
   stdenv,
   neovide,
   xclip,
@@ -232,14 +232,14 @@ in {
     };
     sourceRoot = ".";
 
-    buildInputs = [unzip];
-    unpackCmd = ''
-      unzip $curSrc pinentry-touchid
-    '';
+    nativeBuildInputs = [makeWrapper];
     installPhase = ''
-      ls -rthla
+      runHook preInstall
       mkdir -p $out/bin
       cp pinentry-touchid $out/bin/
+      wrapProgram $out/bin/pinentry-touchid \
+        --prefix PATH : ${makeBinPath [gnupg]}
+      runHook postInstall
     '';
 
     meta = with lib; {
