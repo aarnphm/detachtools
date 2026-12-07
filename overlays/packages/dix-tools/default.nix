@@ -93,10 +93,36 @@ in {
   bootstrap =
     writeProgram "bootstrap" {
       inherit version;
+      nativeBuildInputs = [installShellFiles];
       replacements = {
         inherit (stdenv) shell;
         FLAKE_URI_BASE = "github:aarnphm/detachtools";
       };
+      postBuild = ''
+        cat > bootstrap.zsh <<'ZSH'
+        #compdef bootstrap
+        _arguments -s \
+          '1:system:(darwin nvidia linux)' \
+          '2:target:(appl-mbp16 appl-nv bentoml aarnphm paperspace ubuntu ubuntu-nv root)' \
+          '--flake[Flake to activate]:flake:_files -/' \
+          '--impure[Allow impure Nix evaluation]'
+        ZSH
+        cat > bootstrap.bash <<'BASH'
+        _bootstrap() {
+          local current="''${COMP_WORDS[COMP_CWORD]}"
+          local previous="''${COMP_WORDS[COMP_CWORD-1]}"
+          if [[ "$previous" == --flake ]]; then
+            mapfile -t COMPREPLY < <(compgen -d -- "$current")
+          elif (( COMP_CWORD == 1 )); then
+            mapfile -t COMPREPLY < <(compgen -W 'darwin nvidia linux --flake --impure' -- "$current")
+          else
+            mapfile -t COMPREPLY < <(compgen -W 'appl-mbp16 appl-nv bentoml aarnphm paperspace ubuntu ubuntu-nv root --flake --impure' -- "$current")
+          fi
+        }
+        complete -o filenames -F _bootstrap bootstrap
+        BASH
+        installShellCompletion --cmd bootstrap --zsh bootstrap.zsh --bash bootstrap.bash
+      '';
     }
     ./bootstrap.sh;
 

@@ -144,7 +144,7 @@ darwin)
 	sudo -H nix run nix-darwin/master#darwin-rebuild -- switch --flake "$flake#$flakeAttr" "${extraBuildFlags[@]}" "${extraLockFlags[@]}" --option accept-flake-config true
 	;;
 linux)
-	nix run home-manager/master -- switch --flake "$flake#$flakeAttr" "${extraBuildFlags[@]}" "${extraLockFlags[@]}" --option accept-flake-config true
+	nix run home-manager/master -- switch -b backup-from-hm --flake "$flake#$flakeAttr" "${extraBuildFlags[@]}" "${extraLockFlags[@]}" --option accept-flake-config true
 	;;
 esac
 

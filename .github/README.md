@@ -28,6 +28,14 @@ Ofc you can just run `nix run home-manager` or `nix run nix-darwin/master#darwin
 nix run github:aarnphm/detachtools#bootstrap -- <darwin|nvidia|linux> --flake ~/workspace/detachtools # or any flake uri
 ```
 
+For the Ubuntu NVIDIA host, rebuild from the local checkout with:
+
+```bash
+nix run .#bootstrap -- linux ubuntu-nv --flake .
+```
+
+Linux switches save replaced files with the `.backup-from-hm` suffix.
+
 ## notes.
 
 I also include some standalone tools that can be installed, such as `lambda`.
