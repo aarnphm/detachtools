@@ -64,6 +64,7 @@
     python313Packages.pylatexenc
     pastel
     pscale
+    glab
 
     # terminal
     any-nix-shell
