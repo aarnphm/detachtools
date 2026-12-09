@@ -66,8 +66,6 @@ zstyle ':completion:*:functions' ignored-patterns '(_*|pre(cmd|exec)|prompt_*)'
 zstyle ':completion:*:*:kill:*:processes' list-colors '=(#b) #([0-9]#) ([0-9a-z-]#)*=01;34=0=01'
 zstyle ':completion:*:*:*:*:processes' command "ps -u $UID -o pid,user,comm -w -w"
 
-zstyle ':completion:*' users off
-
 # ... unless we really want to.
 zstyle '*' single-ignored show
 

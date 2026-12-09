@@ -135,6 +135,9 @@ in {
         }
       ];
       envExtra = ''
+        # Ubuntu's global zshrc runs compinit before our completion paths are set.
+        skip_global_compinit=1
+
         zmodload zsh/mapfile
 
         bwpassfile="${config.home.homeDirectory}/bw.pass"
