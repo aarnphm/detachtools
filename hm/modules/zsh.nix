@@ -42,6 +42,8 @@ in {
         autoload -U bashcompinit && bashcompinit
       '';
       initContent = lib.mkOrder 550 ''
+        # Override zsh's completion for the system w command, including in non-login shells.
+        fpath=("${pkgs.worktree-manager}/share/zsh/site-functions" $fpath)
         ${lib.getExe pkgs.any-nix-shell} zsh --info-right | source /dev/stdin
         source ${pkgs.zsh-dix}/share/zsh/dix.plugin.zsh
         [[ -d ${config.home.homeDirectory}/.ghcup ]] && source ${config.home.homeDirectory}/.ghcup/env
@@ -150,7 +152,6 @@ in {
       profileExtra = let
         sites = [
           "${pkgs.activate-box}/share/zsh/site-functions"
-          "${pkgs.worktree-manager}/share/zsh/site-functions"
           "${pkgs.zsh-dix}/share/zsh/site-functions"
           "${pkgs.zsh-completions}/share/zsh/site-functions"
           "${config.home.sessionVariables.WORKSPACE}/agents/tools/completions"
