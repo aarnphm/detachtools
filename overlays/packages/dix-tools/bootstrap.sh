@@ -5,7 +5,7 @@ set -euo pipefail
 flakeUri="@FLAKE_URI_BASE@"
 
 usage() {
-	echo "usage: bootstrap <darwin|nvidia|linux> [target_name] [--flake <flake_uri>] [--impure]"
+	echo "usage: bootstrap <target> [--flake <flake_uri>] [--impure]"
 }
 
 ERROR_COLOR="\033[0;31m" # Red
@@ -66,11 +66,10 @@ log_debug() {
 	log "DEBUG" "DETACH" "$message"
 }
 
-FLAKE_TARGET=""
 extraBuildFlags=(-v --show-trace)
 extraLockFlags=(-L)
 
-POSITIONAL_ARGS=()
+positionalArgs=()
 while [[ $# -gt 0 ]]; do
 	case $1 in
 	--flake)
@@ -84,67 +83,65 @@ while [[ $# -gt 0 ]]; do
 			exit 1
 		fi
 		;;
+	-h | --help)
+		usage
+		exit 0
+		;;
 	--impure)
 		extraBuildFlags+=("--impure")
 		log_info "using --impure mode (for ghostty if on darwin)"
 		shift
 		;;
+	-*)
+		log_error "Unknown option: $1"
+		usage
+		exit 1
+		;;
 	*)
-		POSITIONAL_ARGS+=("$1")
+		positionalArgs+=("$1")
 		shift
 		;;
 	esac
 done
-set -- "${POSITIONAL_ARGS[@]}"
+set -- "${positionalArgs[@]}"
 
-if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
+if [ "$#" -ne 1 ]; then
 	usage
 	exit 1
 fi
 
-SYSTEM_TYPE="$1"
-TARGET_NAME="${2:-}"
-
-case "$SYSTEM_TYPE" in
-nvidia)
-	SYSTEM_TYPE="darwin"
-	FLAKE_TARGET="${TARGET_NAME:-appl-nv}"
-	;;
-darwin)
-	if [ -z "$TARGET_NAME" ]; then
-		FLAKE_TARGET="appl-mbp16"
-	else
-		FLAKE_TARGET="$TARGET_NAME"
-	fi
-	;;
-linux)
-	if [ -z "$TARGET_NAME" ]; then
-		FLAKE_TARGET="aarnphm"
-	else
-		FLAKE_TARGET="$TARGET_NAME"
-	fi
-	;;
-*)
-	usage
+targetName="$1"
+if [[ "$flakeUri" == *'#'* ]]; then
+	log_error "--flake accepts a flake URI without a target fragment."
 	exit 1
-	;;
-esac
-
-TIMESTAMP=$(date +%Y-%m-%dT%H:%M:%S)
-log_info "setup @ $SYSTEM_TYPE at $TIMESTAMP"
-
-flake="${flakeUri}#${FLAKE_TARGET}"
-if [[ $flake =~ ^(.*)\#([^\#\"]*)$ ]]; then
-	flake="${BASH_REMATCH[1]}"
-	flakeAttr="${BASH_REMATCH[2]}"
 fi
 
-case "$SYSTEM_TYPE" in
+flake="$flakeUri"
+if [[ -d "$flake" ]]; then
+	flake=$(cd "$flake" && pwd -P)
+fi
+# Only inspect output names here; --impure for the rebuild remains opt-in.
+systemType=$(BOOTSTRAP_FLAKE="$flake" BOOTSTRAP_TARGET="$targetName" nix eval --impure --raw --expr '
+  let
+    flake = builtins.getFlake (builtins.getEnv "BOOTSTRAP_FLAKE");
+    target = builtins.getEnv "BOOTSTRAP_TARGET";
+    darwin = builtins.hasAttr target (flake.darwinConfigurations or {});
+    home = builtins.hasAttr target (flake.homeConfigurations or {});
+  in
+    if darwin && home then throw "Target exists in both darwinConfigurations and homeConfigurations"
+    else if darwin then "darwin"
+    else if home then "home"
+    else throw "Unknown bootstrap target: ${target}"
+')
+
+log_info "setup $targetName ($systemType) at $(date +%Y-%m-%dT%H:%M:%S)"
+
+case "$systemType" in
 darwin)
-	sudo -H nix run nix-darwin/master#darwin-rebuild -- switch --flake "$flake#$flakeAttr" "${extraBuildFlags[@]}" "${extraLockFlags[@]}" --option accept-flake-config true
+	sudo -H nix run --inputs-from "$flake" nix-darwin#darwin-rebuild -- switch --flake "$flake#$targetName" "${extraBuildFlags[@]}" "${extraLockFlags[@]}" --option accept-flake-config true
 	;;
-linux)
-	nix run home-manager/master -- switch -b backup-from-hm --flake "$flake#$flakeAttr" "${extraBuildFlags[@]}" "${extraLockFlags[@]}" --option accept-flake-config true
+home)
+	nix run --inputs-from "$flake" home-manager#home-manager -- switch -b backup-from-hm --flake "$flake#$targetName" "${extraBuildFlags[@]}" "${extraLockFlags[@]}" --option accept-flake-config true
 	;;
 esac
 
@@ -160,13 +157,14 @@ if command -v nvim &>/dev/null; then
 	if [ ! -d "$NVIM_DIR" ]; then
 		log_info "default nvim setup"
 		gh repo clone aarnphm/editor "$NVIM_DIR"
+		log_info "initialize nvim plugins"
+		nix shell --inputs-from "$flake" nixpkgs#cargo nixpkgs#rustc --command nvim --headless \
+			-c 'if v:errmsg != "" | cquit | endif' \
+			-c PackBuild \
+			-c 'if v:errmsg != "" | cquit | endif' \
+			-c qa
+		printf '\n' >&2
 	fi
-	log_info "initialize nvim plugins"
-	nix shell --inputs-from "$flake" nixpkgs#cargo nixpkgs#rustc --command nvim --headless \
-		-c 'if v:errmsg != "" | cquit | endif' \
-		-c PackBuild \
-		-c 'if v:errmsg != "" | cquit | endif' \
-		-c qa
 
 	if [ ! -f "$HOME/.vimrc" ] && [ ! -L "$HOME/.vimrc" ]; then
 		log_info "link .vimrc config"
@@ -181,4 +179,4 @@ if command -v rustup &>/dev/null; then
 	fi
 fi
 
-log_info "finished @ $SYSTEM_TYPE"
+log_info "finished @ $targetName ($systemType)"

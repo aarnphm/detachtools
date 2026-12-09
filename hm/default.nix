@@ -115,6 +115,7 @@
 
     # packages overlays
     activate-box
+    bootstrap
     git-forest
     unicopy
     lambda

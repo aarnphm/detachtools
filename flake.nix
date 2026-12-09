@@ -22,6 +22,14 @@
     fh.url = "https://flakehub.com/f/DeterminateSystems/fh/*";
 
     # packages
+    switchboard = {
+      url = "github:jessfraz/switchboard";
+      inputs = {
+        nixpkgs.follows = "nixpkgs";
+        naersk.inputs.nixpkgs.follows = "nixpkgs";
+        rust-overlay.inputs.nixpkgs.follows = "nixpkgs";
+      };
+    };
     nix-homebrew = {
       url = "github:zhaofengli-wip/nix-homebrew";
     };
@@ -79,7 +87,9 @@
             dns ? [],
             enableOpam ? true,
             enableSbx ? false,
+            enableSwitchboard ? false,
             gitSigningKey ? null,
+            rexSigningHosts ? {},
             claudeAutoCompactWindow ? null,
             agentHistoryHosts ? [],
           }:
@@ -95,8 +105,9 @@
                     useUserPackages = true;
                     users."${user}" = {
                       imports = [./hm];
-                      git = nixpkgs.lib.optionalAttrs (gitSigningKey != null) {signingKey = gitSigningKey;};
+                      git = {inherit rexSigningHosts;} // nixpkgs.lib.optionalAttrs (gitSigningKey != null) {signingKey = gitSigningKey;};
                       agentHistorySync.hosts = agentHistoryHosts;
+                      switchboardTrial.enable = enableSwitchboard;
                       home.sessionVariables = nixpkgs.lib.optionalAttrs (claudeAutoCompactWindow != null) {
                         CLAUDE_CODE_AUTO_COMPACT_WINDOW = claudeAutoCompactWindow;
                       };
@@ -124,7 +135,13 @@
         ) {
           appl-mbp16 = {
             user = "aarnphm";
-            claudeAutoCompactWindow = 256000;
+            rexSigningHosts.G1WLYJLVP6 = {
+              host = "appl-nv";
+              signingKey = "338680B12852855D571D778BAAA80A6DDDB165C0";
+              gpgProgram = "/etc/profiles/per-user/aapham/bin/gpg";
+            };
+            enableSwitchboard = true;
+            claudeAutoCompactWindow = 400000;
           };
           appl-nv = {
             user = "aapham";
@@ -132,10 +149,9 @@
             enableOpam = false;
             enableSbx = true;
             gitSigningKey = "AAA80A6DDDB165C0";
-            claudeAutoCompactWindow = 324000;
+            claudeAutoCompactWindow = 400000;
             agentHistoryHosts = ["ubuntu-nv"];
           };
-          bentoml.user = "aarnphm";
         };
 
       homeConfigurations =
@@ -179,7 +195,7 @@
               ];
             }
         ) (
-          nixpkgs.lib.genAttrs ["aarnphm" "paperspace" "ubuntu" "root"] (user: {inherit user;})
+          nixpkgs.lib.genAttrs ["aarnphm" "ubuntu" "root"] (user: {inherit user;})
           // {
             ubuntu-nv = {
               user = "aapham";
@@ -197,60 +213,68 @@
         system: let
           pkgs = forPackages system;
           fhPackage = fh.packages.${system}.default;
-          mkApp = {
-            drv,
-            name ? drv.pname or drv.name,
-            exePath ? drv.passthru.exePath or "/bin/${name}",
-          }: {
-            type = "app";
-            program = "${drv}${exePath}";
+          preCommit = git-hooks.lib.${system}.run {
+            src = builtins.path {
+              path = ./.;
+              name = "source";
+            };
+            hooks = {
+              alejandra.enable = true;
+              statix.enable = true;
+            };
           };
         in {
           formatter.${system} = pkgs.alejandra;
 
-          apps.${system} = builtins.listToAttrs (
-            builtins.map (
-              name: {
-                inherit name;
-                value =
-                  mkApp {drv = pkgs.${name};}
-                  // {
-                    meta = {
-                      mainProgram = name;
-                      description = "tooling system, with ${name}";
-                    };
-                  };
-              }
-            ) [
-              "lambda"
-              "aws-credentials"
-              "bootstrap"
-            ]
-          );
+          apps.${system} =
+            nixpkgs.lib.mapAttrs (name: drv: {
+              type = "app";
+              program = "${drv}${drv.passthru.exePath or "/bin/${name}"}";
+              meta = {
+                mainProgram = name;
+                description = "tooling system, with ${name}";
+              };
+            }) {
+              inherit (pkgs) lambda aws-credentials bootstrap;
+              inherit (self.packages.${system}) switchboard;
+            };
 
           packages.${system} = with pkgs; {
             inherit lambda aws-credentials gvim;
+            inherit (inputs.switchboard.packages.${system}) switchboard;
             fh = fhPackage;
           };
 
-          checks.${system} = {
-            pre-commit-check = git-hooks.lib.${system}.run {
-              src = builtins.path {
-                path = ./.;
-                name = "source";
-              };
-              hooks = {
-                alejandra.enable = true;
-                statix.enable = true;
-              };
+          checks.${system} =
+            {
+              # Sandboxed Linux builders may have no PTY for colored hook output.
+              pre-commit-check = preCommit.overrideAttrs {NO_COLOR = "1";};
+              git-signing =
+                pkgs.runCommand "git-signing-test" {
+                  nativeBuildInputs = [pkgs.bash pkgs.git pkgs.gnupg pkgs.jq pkgs.python3];
+                } ''
+                  export HOME="$TMPDIR"
+                  python3 ${self}/tests/test_git_signing.py
+                  touch "$out"
+                '';
+            }
+            // nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
+              switchboard-config =
+                pkgs.runCommand "switchboard-config-test" {
+                  nativeBuildInputs = [pkgs.python3 pkgs.coreutils];
+                  SWITCHBOARD_TEST_BINARY = "${self.packages.${system}.switchboard}/bin/switchboard";
+                } ''
+                  export HOME="$TMPDIR"
+                  python3 ${self}/tests/test_switchboard_config.py
+                  touch "$out"
+                '';
             };
-          };
 
           devShells.${system} = {
             default = pkgs.mkShell {
-              inherit (self.checks.${system}.pre-commit-check) shellHook;
+              inherit (preCommit) shellHook;
               buildInputs =
-                self.checks.${system}.pre-commit-check.enabledPackages
+                preCommit.enabledPackages
                 ++ [pkgs.python3];
             };
           };

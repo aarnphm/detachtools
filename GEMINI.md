@@ -28,18 +28,18 @@ To apply the configuration, you can use the `nix` command-line tool.
 
 ### Bootstrap
 
-To bootstrap a new machine, you can use the `bootstrap` script. This will install Nix and apply the appropriate configuration for your system.
+After installing Nix, pass the configuration name to `bootstrap`.
 
 **macOS:**
 
 ```bash
-nix run github:aarnphm/dix#bootstrap -- darwin
+nix run github:aarnphm/detachtools#bootstrap -- appl-mbp16
 ```
 
 **Ubuntu:**
 
 ```bash
-nix run github:aarnphm/dix#bootstrap -- ubuntu
+nix run github:aarnphm/detachtools#bootstrap -- ubuntu
 ```
 
 ### Applying Changes

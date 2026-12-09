@@ -90,7 +90,7 @@ fi
 {{ if .DetachSetup }}
 
 log_info "setup detachtools"
-nix run github:aarnphm/detachtools/main#bootstrap -- linux {{ .NixUser }}
+nix run github:aarnphm/detachtools/main#bootstrap -- {{ .NixUser }}
 log_info "Update default password for {{ .RemoteUser }}"
 # Note: passwd requires interaction or specific flags depending on the system.
 # Using chpasswd is generally more script-friendly.

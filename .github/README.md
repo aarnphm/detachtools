@@ -9,7 +9,7 @@ Supported platforms: Apple Silicon macOS (`aarch64-darwin`), x86-64 Linux (`x86_
 ```bash
 curl --proto '=https' --tlsv1.2 -sSf -L https://install.determinate.systems/nix | sh -s -- install
 
-nix run github:aarnphm/detachtools#bootstrap -- darwin # or nvidia, linux
+nix run github:aarnphm/detachtools#bootstrap -- appl-mbp16
 nix run github:aarnphm/detachtools#lambda -- --help # Run CLI to interact with Lambda Cloud
 ```
 
@@ -21,20 +21,50 @@ Stack:
 
 ## bootstrap.
 
-bootstrap is a helper to run a few tools on setup or rebuild based on Linux/Darwin. It is a wrapper around nix-darwin/home-manager functionality, albeit it behaves somewhat the same with a few additional flags/optimization.
-Ofc you can just run `nix run home-manager` or `nix run nix-darwin/master#darwin-rebuild`, but I'm lazy...
+Pass the flake configuration name. Darwin configurations use `darwin-rebuild`; standalone home configurations use Home Manager. After the first switch, `bootstrap` is on PATH.
 
 ```bash
-nix run github:aarnphm/detachtools#bootstrap -- <darwin|nvidia|linux> --flake ~/workspace/detachtools # or any flake uri
+bootstrap appl-mbp16
+bootstrap appl-nv
+bootstrap ubuntu-nv
 ```
 
 For the Ubuntu NVIDIA host, rebuild from the local checkout with:
 
 ```bash
-nix run .#bootstrap -- linux ubuntu-nv --flake .
+nix run .#bootstrap -- ubuntu-nv --flake .
 ```
 
 Linux switches save replaced files with the `.backup-from-hm` suffix.
+
+## Git signing from Rex
+
+The home Mac checks the current Rex pane's owner when Git signs a commit or tag with its default key. When the owner is the work laptop (`G1WLYJLVP6`), signing runs over SSH on `appl-nv` with work key `338680B12852855D571D778BAAA80A6DDDB165C0`. The work Mac's GPG agent handles Touch ID, and its private key stays there. The SSH connection ends after signing.
+
+Other Rex clients and commands outside Rex use the home Mac's key. An explicit different signing key also stays local. Verification runs locally and needs the signer's public key in the local keyring.
+
+SSH and signing errors stop the commit. If Rex cannot identify the pane owner, signing also stops. To use the local signer for one command, run:
+
+```bash
+GPG_SIGNING_HOST=local git commit -S -m "message"
+```
+
+Routes are configured through `git.rexSigningHosts`, indexed by Rex client label. The work Mac's pinentry selector honors the request's `PINENTRY_USER_DATA=rex-touchid` marker, including when SSH started its GPG agent. Ordinary SSH requests still use curses pinentry, and the Ubuntu forwarded agent setup is unchanged.
+
+The route uses the pane owner at the start of signing. An existing GPG passphrase cache may allow a signature without another Touch ID prompt.
+
+## Switchboard
+
+The `appl-mbp16` home profile sets up [Switchboard](https://github.com/jessfraz/switchboard) with a `github.personal` namespace. The initial config denies writes and uses the active login in the existing GitHub CLI config directory. An existing Switchboard config is left alone.
+
+From this checkout, read CI status for its exact commit:
+
+```bash
+switchboard github.ci.status --ns github.personal --repo aarnphm/detachtools \
+  --commit "$(git rev-parse HEAD)" --wait 30 --json
+```
+
+Once the config is present, `nix run .#switchboard --` can stand in for the installed `switchboard` command.
 
 ## notes.
 

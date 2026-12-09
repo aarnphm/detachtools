@@ -7,17 +7,13 @@
 with lib; let
   forwardedAgentHome = config.gpg.forwardedAgentHome;
   pinentryPackage = pkgs.writeShellScriptBin "pinentry-meta" ''
-    if [ -n "$SSH_CONNECTION" ] || [ -n "$SSH_CLIENT" ] || [ -n "$SSH_TTY" ]; then
-      exec ${lib.getExe pkgs.pinentry-curses} "$@"
-    else
-      exec ${
+    exec ${pkgs.bash}/bin/bash ${./gpg-pinentry.sh} ${
       lib.getExe (
         if pkgs.stdenv.hostPlatform.isLinux
         then pkgs.pinentry-all
         else pkgs.pinentry-touchid
       )
-    } "$@"
-    fi
+    } ${lib.getExe pkgs.pinentry-curses} "$@"
   '';
   gpgAgentConfig = ''
     default-cache-ttl 600

@@ -7,6 +7,29 @@
 with lib; let
   gitPackage = pkgs.git;
   gitBin = getExe gitPackage;
+  localSigner =
+    if config.gpg.forwardedAgentHome == null
+    then getExe config.programs.gpg.package
+    else
+      getExe (pkgs.writeShellScriptBin "gpg-sign" ''
+        for argument in "$@"; do
+          case "$argument" in
+            --verify)
+              exec ${getExe config.programs.gpg.package} "$@"
+              ;;
+          esac
+        done
+        forwardedAgentSocket=$(${config.programs.gpg.package}/bin/gpgconf \
+          --homedir ${lib.escapeShellArg config.gpg.forwardedAgentHome} --list-dirs agent-socket)
+        if ${config.programs.gpg.package}/bin/gpg-connect-agent \
+          --raw-socket "$forwardedAgentSocket" \
+          --no-autostart /bye >/dev/null 2>&1; then
+          exec ${getExe config.programs.gpg.package} \
+            --homedir ${lib.escapeShellArg config.gpg.forwardedAgentHome} \
+            --no-autostart "$@"
+        fi
+        exec ${getExe config.programs.gpg.package} "$@"
+      '');
 in {
   options.git = {
     enable = mkOption {
@@ -21,6 +44,26 @@ in {
         then "18974753009D2BFA"
         else "DEFC62745C797989";
       description = mdDoc ''OpenPGP key ID used for commit and tag signing'';
+    };
+    rexSigningHosts = mkOption {
+      type = types.attrsOf (types.submodule {
+        options = {
+          host = mkOption {
+            type = types.str;
+            description = "SSH host used to sign from this Rex client";
+          };
+          signingKey = mkOption {
+            type = types.str;
+            description = "OpenPGP key used on the signing host";
+          };
+          gpgProgram = mkOption {
+            type = types.str;
+            description = "Absolute GPG executable on the signing host";
+          };
+        };
+      });
+      default = {};
+      description = "Signing hosts indexed by the current Rex pane owner's client label";
     };
   };
 
@@ -264,27 +307,23 @@ in {
           key = config.git.signingKey;
           format = "openpgp";
           signer =
-            if config.gpg.forwardedAgentHome == null
-            then getExe config.programs.gpg.package
+            if config.git.rexSigningHosts == {}
+            then localSigner
             else
-              getExe (pkgs.writeShellScriptBin "gpg-sign" ''
-                for argument in "$@"; do
-                  case "$argument" in
-                    --verify)
-                      exec ${getExe config.programs.gpg.package} "$@"
-                      ;;
-                  esac
-                done
-                forwardedAgentSocket=$(${config.programs.gpg.package}/bin/gpgconf \
-                  --homedir ${lib.escapeShellArg config.gpg.forwardedAgentHome} --list-dirs agent-socket)
-                if ${config.programs.gpg.package}/bin/gpg-connect-agent \
-                  --raw-socket "$forwardedAgentSocket" \
-                  --no-autostart /bye >/dev/null 2>&1; then
-                  exec ${getExe config.programs.gpg.package} \
-                    --homedir ${lib.escapeShellArg config.gpg.forwardedAgentHome} \
-                    --no-autostart "$@"
-                fi
-                exec ${getExe config.programs.gpg.package} "$@"
+              getExe (pkgs.writeShellScriptBin "gpg-sign-rex" ''
+                exec ${pkgs.bash}/bin/bash ${./git-sign.sh} \
+                  ${lib.escapeShellArgs [
+                  localSigner
+                  config.git.signingKey
+                  "${config.home.homeDirectory}/.local/bin/rex"
+                  (
+                    if pkgs.stdenv.hostPlatform.isDarwin
+                    then "/usr/bin/ssh"
+                    else "${pkgs.openssh}/bin/ssh"
+                  )
+                  (getExe pkgs.jq)
+                  (builtins.toJSON config.git.rexSigningHosts)
+                ]} "$@"
               '');
           signByDefault = false;
         };
