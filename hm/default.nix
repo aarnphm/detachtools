@@ -177,7 +177,6 @@
         gitCheck = "${getExe git} rev-parse --is-inside-work-tree > /dev/null 2>&1";
         rgFiles = "${getExe ripgrep} --files --hidden";
       in "${gitCheck} && ${rgFiles} --ignore .git || ${rgFiles}";
-      FZF_TMUX_HEIGHT = "70%";
       FZF_DEFAULT_OPTS_FILE = "${config.home.homeDirectory}/.fzfrc";
 
       # Language
@@ -229,7 +228,6 @@ in {
   rex.enable = pkgs.stdenv.hostPlatform.isDarwin;
   gpg.enable = true;
   ssh.enable = false;
-  tmux.enable = true;
   zsh.enable = true;
   bash.enable = false;
   atuin.enable = true;

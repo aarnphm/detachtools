@@ -67,37 +67,6 @@ get-derivation() {
   nix-store --query --deriver $(readlink -f $(which "$@"))
 }
 
-__exec_command_with_tmux() {
-  local cmd="$@"
-  if [[ "$(ps -p $(ps -p $$ -o ppid=) -o comm= 2>/dev/null)" =~ tmux ]]; then
-    if [[ $(tmux show-window-options -v automatic-rename) != "off" ]]; then
-      local title=$(echo "$cmd" | cut -d ' ' -f 2- | tr ' ' '\n' | grep -v '^-' | sed '/^$/d' | tail -n 1)
-      if [ -n "$title" ]; then
-        tmux rename-window -- "$title"
-      else
-        tmux rename-window -- "$cmd"
-      fi
-      trap 'tmux set-window-option automatic-rename on 1>/dev/null' 2
-      eval command "$cmd"
-      local ret="$?"
-      tmux set-window-option automatic-rename on 1>/dev/null
-      return $ret
-    fi
-  fi
-  eval command "$cmd"
-}
-
-ssh() {
-  local args=$(printf ' %q' "$@")
-  local ppid=$(ps -p $$ -o ppid= 2>/dev/null | tr -d ' ')
-  if [[ "$@" =~ .*BatchMode=yes.*ls.*-d1FL.* ]]; then
-    command ssh "$args"
-    return
-  fi
-
-  __exec_command_with_tmux "ssh $args"
-}
-
 nebius-vm() {
   local NAME="$1"
   local USER="${2:-$USER}"

@@ -42,7 +42,7 @@ __dix_setup_fzf_completion() {
 __fzf_find_edit__() {
   local selected
   selected="$(fd --hidden --exclude .git --type f 2>/dev/null |
-    FZF_DEFAULT_OPTS="--height ${FZF_TMUX_HEIGHT:-40%} --bind=ctrl-z:ignore --preview '_fzf_complete_realpath {}' +m ${FZF_CTRL_F_OPTS-}" \
+    FZF_DEFAULT_OPTS="--height 70% --bind=ctrl-z:ignore --preview '_fzf_complete_realpath {}' +m ${FZF_CTRL_F_OPTS-}" \
     FZF_DEFAULT_OPTS_FILE='' fzf)"
   if [[ -n "$selected" ]]; then
     ${EDITOR:-vim} "$selected"
