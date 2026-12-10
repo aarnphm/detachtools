@@ -19,6 +19,14 @@ Stack:
 - gh + git + eza
 - fzf + zsh + rg + neovim + fd + nix to manage setup across multiple systems.
 
+## configuration.
+
+`flake.nix` declares inputs. `nix/default.nix` composes the outputs and shares one package set per supported system.
+
+Host choices live in `nix/hosts.nix`. Each host specifies its user and optional `home` module, using the same options as `hm/`. Darwin hosts can also set `computerName`, `hostName`, `dns`, and `enableSbx`; standalone home profiles can set `system`.
+
+`nix/configurations.nix` owns Darwin and standalone Home Manager wiring. `nix/per-system.nix` owns packages, runnable apps, checks, formatting, and the development shell. Existing output names and bootstrap commands stay the same.
+
 ## bootstrap.
 
 Pass the flake configuration name. Darwin configurations use `darwin-rebuild`; standalone home configurations use Home Manager. After the first switch, `bootstrap` is on PATH.
