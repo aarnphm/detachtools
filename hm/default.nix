@@ -291,6 +291,7 @@ in {
     packages =
       filterNone
       (packages
+        ++ [config.switchboard.package]
         ++ (lib.optionals pkgs.stdenv.hostPlatform.isDarwin darwinPackages)
         ++ (lib.optionals pkgs.stdenv.hostPlatform.isLinux linuxPackages));
     username = user;

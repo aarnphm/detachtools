@@ -5,7 +5,7 @@
   pkgs,
   ...
 }: let
-  cfg = config.switchboardTrial;
+  cfg = config.switchboard;
   upstreamPackage = inputs.switchboard.packages.${pkgs.stdenv.hostPlatform.system}.switchboard;
   configFile = (pkgs.formats.toml {}).generate "switchboard-config.toml" {
     policy.write = "deny";
@@ -23,8 +23,8 @@
     };
   };
 in {
-  options.switchboardTrial = {
-    enable = lib.mkEnableOption "read-only Switchboard GitHub trial using the existing gh login";
+  options.switchboard = {
+    enable = lib.mkEnableOption "read-only Switchboard GitHub configuration using the existing gh login";
     githubAccount = lib.mkOption {
       type = lib.types.str;
       default = config.home.username;
@@ -63,7 +63,7 @@ in {
   };
 
   config = lib.mkIf cfg.enable {
-    home.packages = [cfg.package cfg.configPackage];
+    home.packages = [cfg.configPackage];
     home.activation.switchboardConfig = lib.hm.dag.entryAfter ["writeBoundary"] ''
       run ${cfg.configPackage}/bin/switchboard-config
     '';

@@ -55,7 +55,19 @@ The route uses the pane owner at the start of signing. An existing GPG passphras
 
 ## Switchboard
 
-The `appl-mbp16` home profile sets up [Switchboard](https://github.com/jessfraz/switchboard) with a `github.personal` namespace. The initial config denies writes and uses the active login in the existing GitHub CLI config directory. An existing Switchboard config is left alone.
+The shared Home Manager package list installs [Switchboard](https://github.com/jessfraz/switchboard), so `switchboard` is available on PATH after a normal bootstrap. The `nix run .#switchboard` app remains available before activation.
+
+The `appl-mbp16`, `appl-nv`, and `ubuntu-nv` profiles also install `switchboard-config` and seed a `github.personal` namespace during Home Manager activation. The initial config denies writes and uses each host's existing GitHub CLI login, with the account label `aarnphm`. Credentials stay on their original host. An existing Switchboard config is left alone.
+
+Run the matching target from its checkout to install the Home Manager packages:
+
+```bash
+nix run .#bootstrap -- appl-mbp16 --flake .
+nix run .#bootstrap -- appl-nv --flake .
+nix run .#bootstrap -- ubuntu-nv --flake .
+```
+
+The GitHub account label does not choose or authenticate a login. If `gh api user --jq .login` fails on a host, complete `gh auth login --hostname github.com` there before making authenticated Switchboard requests. `switchboard-config` can validate and install the initial config without a provider login.
 
 From this checkout, read CI status for its exact commit:
 

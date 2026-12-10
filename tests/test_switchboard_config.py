@@ -51,7 +51,7 @@ default_read = true
         self.assertEqual(self.install().returncode, 1)
         self.assertEqual(list(self.destination.parent.iterdir()), [])
 
-    def test_native_validation_requires_the_trial_namespace(self) -> None:
+    def test_native_validation_requires_the_github_personal_namespace(self) -> None:
         self.template.write_text(self.template.read_text().replace("namespace.github.personal", "namespace.github.work"))
         self.assertEqual(self.install().returncode, 1)
         self.assertEqual(list(self.destination.parent.iterdir()), [])
