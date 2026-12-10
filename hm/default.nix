@@ -58,7 +58,7 @@
     buf
     sqlite
     postgresql_18
-    llvm_18
+    llvmPackages.llvm
     openblas
     enchant
     python313Packages.pylatexenc
