@@ -18,6 +18,8 @@ with lib; let
   gpgAgentConfig = ''
     default-cache-ttl 600
     max-cache-ttl 7200
+    default-cache-ttl-ssh 86400
+    max-cache-ttl-ssh 604800
     allow-loopback-pinentry
     pinentry-program ${lib.getExe pinentryPackage}
   '';
@@ -83,6 +85,8 @@ in {
         else pinentryPackage;
       defaultCacheTtl = 600;
       maxCacheTtl = 7200;
+      defaultCacheTtlSsh = 86400;
+      maxCacheTtlSsh = 604800;
       extraConfig = ''
         allow-loopback-pinentry
       '';
