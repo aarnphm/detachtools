@@ -3,7 +3,7 @@
   "name": "Vim PDF",
   "version": "1.0.0",
   "description": "Open PDFs in a bundled pdf.js viewer with vim motions.",
-  "permissions": ["clipboardWrite"],
+  "permissions": ["clipboardWrite", "nativeMessaging"],
   "host_permissions": ["<all_urls>"],
   "content_scripts": [
     {

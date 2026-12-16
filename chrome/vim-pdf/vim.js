@@ -5,7 +5,7 @@ const findInput = document.getElementById("findInput");
 
 const STEP = 64;
 const HINT_KEYS = "asdfghjkl";
-const HELP = [
+export const HELP = [
   ["j k h l", "scroll down / up / left / right"],
   ["d u", "half page down / up (also ctrl-d ctrl-u)"],
   ["ctrl-f ctrl-b", "full page down / up"],
@@ -139,7 +139,9 @@ const openFind = () => {
 const copySource = () => src && navigator.clipboard.writeText(src);
 const toggleSidebar = () => app.viewsManager.toggle();
 
-const sequences = {
+export const keyHooks = [];
+
+export const sequences = {
   j: (n) => scrollBy(0, STEP * n),
   k: (n) => scrollBy(0, -STEP * n),
   h: (n) => scrollBy(-STEP * n, 0),
@@ -208,6 +210,11 @@ window.addEventListener(
       if (hints.active) endHints();
       reset();
       return toggleSidebar();
+    }
+    if (!typing(e.target) && keyHooks.some((hook) => hook(e))) {
+      consume();
+      reset();
+      return;
     }
     if (typing(e.target)) {
       if (e.key === "Escape" && e.target === findInput) setTimeout(() => container.focus());

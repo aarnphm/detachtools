@@ -21,9 +21,13 @@ rm -f "$out"/web/*.map "$out"/web/debugger.* "$out"/web/compressed.tracemonkey-p
 
 cp "$here/manifest.json" "$here/redirect.js" "$out/"
 cp "$here/vim.js" "$here/vim.css" "$here/garden.css" "$out/web/"
-perl -0pi -e 's|(<script src="viewer.mjs" type="module"></script>)|$1\n  <script src="vim.js" type="module"></script>\n  <link rel="stylesheet" href="garden.css" />\n  <link rel="stylesheet" href="vim.css" />|' "$out/web/viewer.html"
+cp "$here/annotate.js" "$here/annotate.css" "$here/marks-client.js" "$out/web/"
+mkdir -p "$out/notes"
+cp "$here"/notes/* "$out/notes/"
+perl -0pi -e 's|(<script src="viewer.mjs" type="module"></script>)|$1\n  <script src="vim.js" type="module"></script>\n  <script src="annotate.js" type="module"></script>\n  <link rel="stylesheet" href="garden.css" />\n  <link rel="stylesheet" href="vim.css" />\n  <link rel="stylesheet" href="annotate.css" />|' "$out/web/viewer.html"
 perl -0pi -e 's|connect-src \* blob: data:;|connect-src * blob: data: file:;|' "$out/web/viewer.html"
 grep -q 'vim.js' "$out/web/viewer.html"
+grep -q 'annotate.js' "$out/web/viewer.html"
 grep -q 'connect-src \* blob: data: file:;' "$out/web/viewer.html"
 
 echo "$out"

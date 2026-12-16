@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>notes</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="notes.css" />
+    <script src="notes.js" type="module"></script>
+  </head>
+  <body>
+    <header id="bar">
+      <div id="brand"><span id="hostDot" data-state="idle"></span>notes</div>
+      <div id="controls">
+        <label id="searchBox">
+          <span class="visually-hidden">search marks</span>
+          <input id="search" type="search" placeholder="search  /" autocomplete="off" spellcheck="false" />
+        </label>
+        <div class="instrument" id="kinds" role="radiogroup" aria-label="kind">
+          <button type="button" data-kind="" aria-pressed="true">all</button>
+          <button type="button" data-kind="mark" aria-pressed="false"><span class="k-glyph" data-kind="mark">●</span>mark</button>
+          <button type="button" data-kind="question" aria-pressed="false"><span class="k-glyph" data-kind="question">?</span>question</button>
+          <button type="button" data-kind="contra" aria-pressed="false"><span class="k-glyph" data-kind="contra">≠</span>disagree</button>
+        </div>
+        <div class="instrument" id="views" role="radiogroup" aria-label="view">
+          <button type="button" data-view="stream" aria-pressed="true"><kbd>1</kbd>stream</button>
+          <button type="button" data-view="questions" aria-pressed="false"><kbd>2</kbd>questions</button>
+          <button type="button" data-view="review" aria-pressed="false"><kbd>3</kbd>review<span id="dueCount"></span></button>
+        </div>
+        <button type="button" id="helpButton" class="instrument solo" aria-label="keys">?</button>
+      </div>
+    </header>
+    <nav id="docs" aria-label="documents"></nav>
+    <main id="panel" tabindex="-1">
+      <div id="context"></div>
+      <div id="offline" hidden></div>
+      <div id="list"></div>
+      <div id="sentinel"></div>
+    </main>
+    <footer id="status"><span id="statusLeft">NORMAL</span><span id="statusRight"></span></footer>
+    <div id="help" hidden></div>
+  </body>
+</html>

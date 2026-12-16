@@ -1,0 +1,579 @@
+:root {
+  --g-marks-width: 0px;
+  --an-panel-width: clamp(280px, 26vw, 360px);
+  --an-mark-fill: var(--g-peach);
+  --an-question-fill: var(--g-sage);
+  --an-contra-fill: var(--g-salmon);
+  --an-page-ink: #100f0f;
+  --an-contra-ink: #af3029;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --an-contra-ink: #d14d41;
+  }
+}
+
+:is(#viewer, .an-panel, .an-bubble) [data-kind="mark"] {
+  --an-kind: var(--an-mark-fill);
+}
+
+:is(#viewer, .an-panel, .an-bubble) [data-kind="question"] {
+  --an-kind: var(--an-question-fill);
+}
+
+:is(#viewer, .an-panel, .an-bubble) [data-kind="contra"] {
+  --an-kind: var(--an-contra-fill);
+}
+
+html.an-panel-open {
+  --g-marks-width: var(--an-panel-width);
+}
+
+#outerContainer #viewerContainer:not(.pdfPresentationMode),
+#outerContainer.viewsManagerOpen #viewerContainer:not(.pdfPresentationMode) {
+  inset-inline-end: var(--g-marks-width);
+}
+
+html.an-panel-open #outerContainer #viewerContainer:not(.pdfPresentationMode) {
+  border-inline-end: 1px solid var(--g-line);
+}
+
+#vimStatus {
+  inset-inline-end: var(--g-marks-width);
+  gap: 16px;
+}
+
+html.an-panel-open #vimStatus {
+  border-inline-end: 1px solid var(--g-line);
+}
+
+#anStatus {
+  margin-inline-start: auto;
+  color: var(--g-darkgray);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#anStatus[data-state="offline"] {
+  color: var(--g-dark);
+}
+
+#anStatus[data-state="error"] {
+  color: var(--an-contra-ink);
+}
+
+/* On the page. PDF pages stay light in both themes, so page ink is fixed. */
+
+#viewer .page > .an-layer,
+#viewer .page > .an-pins {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+#viewer .page > .an-layer {
+  z-index: 1;
+  overflow: hidden;
+  mix-blend-mode: multiply;
+}
+
+#viewer .page > .an-pins {
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  padding: 6px;
+  inset-inline-start: auto;
+  inset-block-end: auto;
+}
+
+.an-mark {
+  position: absolute;
+}
+
+.an-mark {
+  background: var(--an-kind);
+}
+
+.an-mark[data-region] {
+  outline: 1.5px dashed rgb(16 15 15 / 0.55);
+  outline-offset: -1px;
+}
+
+.an-mark[data-region] {
+  background: color-mix(in srgb, var(--an-kind) 45%, white);
+}
+
+.an-mark[data-active] {
+  outline: 1.5px solid var(--an-page-ink);
+  outline-offset: 1px;
+}
+
+.an-mark[data-status="pending"] {
+  opacity: 0.7;
+}
+
+.an-pin {
+  pointer-events: auto;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--an-page-ink);
+  background: var(--an-kind);
+  color: var(--an-page-ink);
+  font: 700 11px / 1 var(--g-code);
+  cursor: pointer;
+}
+
+.an-pin[data-active] {
+  outline: 1.5px solid var(--an-page-ink);
+  outline-offset: 1px;
+}
+
+#viewerContainer.an-region .page {
+  cursor: crosshair;
+}
+
+#viewerContainer.an-region .textLayer,
+#viewerContainer.an-region .annotationLayer {
+  pointer-events: none;
+}
+
+.an-draft {
+  position: absolute;
+  z-index: 7;
+  border: 1.5px dashed var(--an-page-ink);
+  background: color-mix(in srgb, var(--an-mark-fill) 35%, transparent);
+  pointer-events: none;
+}
+
+.an-ghost {
+  position: fixed;
+  inset-block-start: 0;
+  inset-inline-start: -200vw;
+  visibility: hidden;
+  pointer-events: none;
+  contain: layout style;
+}
+
+/* Shared controls */
+
+.an-bubble,
+.an-panel,
+.an-toast {
+  font: var(--g-meta) / 1.3 var(--g-code);
+  color: var(--g-darkgray);
+  text-transform: lowercase;
+}
+
+.an-bubble button,
+.an-panel button,
+.an-toast button {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35em;
+  min-height: 24px;
+  padding: 2px 8px;
+  border: 1px solid var(--g-line);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-transform: lowercase;
+  cursor: pointer;
+  transition:
+    background-color 120ms,
+    color 120ms;
+}
+
+.an-bubble button[aria-pressed="true"],
+.an-panel button[aria-pressed="true"] {
+  color: var(--g-dark);
+  background: var(--g-selected);
+  border-color: var(--g-gray);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .an-bubble button:hover,
+  .an-panel button:not([aria-pressed="true"]):hover,
+  .an-toast button:hover {
+    background: var(--g-hover);
+    color: var(--g-hover-ink);
+    border-color: var(--g-gray);
+  }
+}
+
+.an-bubble :focus-visible,
+.an-panel :focus-visible,
+.an-toast :focus-visible {
+  outline: 2px solid var(--g-dark);
+  outline-offset: -2px;
+}
+
+.an-glyph {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  background: var(--an-kind, var(--g-gray));
+  color: var(--an-page-ink);
+  font: 700 9px / 1 var(--g-code);
+}
+
+/* Selection bubble */
+
+.an-bubble {
+  position: fixed;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  z-index: 10002;
+  display: flex;
+  gap: 4px;
+  width: max-content;
+  padding: 4px;
+  background: var(--g-surface);
+  border: 1px solid var(--g-darkgray);
+}
+
+.an-bubble[hidden],
+.an-panel[hidden],
+.an-toast[hidden],
+.an-panel [hidden] {
+  display: none !important;
+}
+
+/* Marks panel */
+
+.an-panel {
+  position: fixed;
+  inset: var(--toolbar-height) 0 0 auto;
+  z-index: 2;
+  box-sizing: border-box;
+  width: var(--an-panel-width);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px 16px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--g-frame);
+}
+
+.an-panel *,
+.an-panel *::before,
+.an-panel *::after {
+  box-sizing: border-box;
+}
+
+.an-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.an-panel h2 {
+  margin: 0;
+  color: var(--g-darkgray);
+  font: inherit;
+  font-weight: 400;
+  letter-spacing: 0.04em;
+}
+
+.an-count {
+  color: var(--g-gray);
+  font-variant-numeric: tabular-nums;
+}
+
+.an-panel .an-close {
+  margin-inline-start: auto;
+  border-color: transparent;
+}
+
+.an-filter {
+  width: 100%;
+  min-height: 24px;
+  padding: 2px 8px;
+  border: 1px solid var(--g-darkgray);
+  background: var(--g-light);
+  color: var(--g-dark);
+  font: inherit;
+}
+
+.an-filter:focus {
+  outline: 2px solid var(--g-dark);
+  outline-offset: -2px;
+}
+
+.an-filter::placeholder {
+  color: var(--g-gray);
+}
+
+.an-seg {
+  display: flex;
+}
+
+.an-seg > button {
+  flex: 1 1 auto;
+  padding-inline: 4px;
+}
+
+.an-seg > button + button {
+  margin-inline-start: -1px;
+}
+
+.an-list {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.an-panel .an-row {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  align-items: center;
+  justify-content: stretch;
+  width: 100%;
+  gap: 8px;
+  padding: 5px 6px;
+  border-color: transparent;
+  text-align: start;
+}
+
+.an-page {
+  color: var(--g-gray);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.an-row-text {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--g-dark);
+  font: var(--g-ui) / 1.4 var(--g-body);
+  text-transform: none;
+}
+
+.an-row-status {
+  color: var(--g-dark);
+}
+
+.an-empty {
+  margin: 0;
+  color: var(--g-gray);
+  line-height: 1.5;
+}
+
+.an-card {
+  display: grid;
+  gap: 8px;
+  padding: 10px 11px;
+  background: var(--g-light);
+  border: 1px solid var(--g-dark);
+  font: var(--g-ui) / 1.55 var(--g-body);
+  text-transform: none;
+}
+
+.an-orphans .an-card {
+  border-color: var(--g-line);
+}
+
+.an-card[data-status="error"],
+.an-card[data-status="conflict"] {
+  border-color: var(--an-contra-ink);
+}
+
+.an-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  font: var(--g-meta) / 1.3 var(--g-code);
+  text-transform: lowercase;
+  color: var(--g-gray);
+}
+
+.an-panel .an-jump {
+  min-height: 0;
+  padding: 0;
+  gap: 8px;
+  border: 0;
+  color: var(--g-dark);
+  background: transparent;
+}
+
+.an-what {
+  padding-inline: 4px;
+  background: var(--g-lightgray);
+  color: var(--g-darkgray);
+}
+
+.an-status {
+  margin-inline-start: auto;
+  color: var(--g-darkgray);
+}
+
+.an-card[data-status="conflict"] .an-status,
+.an-card[data-status="error"] .an-status {
+  color: var(--an-contra-ink);
+}
+
+.an-quote {
+  margin: 0;
+  padding: 7px 9px;
+  border: 0;
+  background: var(--g-surface);
+  color: var(--g-darkgray);
+  font: var(--g-meta) / 1.55 var(--g-body);
+  overflow-wrap: anywhere;
+  max-height: 16lh;
+  overflow: auto;
+}
+
+.an-orphans .an-quote {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
+}
+
+.an-input {
+  display: block;
+  width: 100%;
+  min-height: calc(4lh + 18px);
+  max-height: 50vh;
+  padding: 8px 9px;
+  resize: none;
+  border: 1px solid var(--g-line);
+  background: var(--g-light);
+  color: var(--g-dark);
+  font: var(--g-ui) / 1.55 var(--g-body);
+  field-sizing: content;
+}
+
+.an-input::placeholder {
+  color: var(--g-gray);
+}
+
+.an-input:focus {
+  outline: 2px solid var(--g-dark);
+  outline-offset: -1px;
+}
+
+.an-error {
+  margin: 0;
+  color: var(--an-contra-ink);
+  font: var(--g-meta) / 1.4 var(--g-code);
+}
+
+.an-conflict {
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  background: color-mix(in srgb, var(--an-contra-fill) 22%, var(--g-light));
+  font: var(--g-meta) / 1.5 var(--g-code);
+  color: var(--g-dark);
+}
+
+.an-conflict p,
+.an-theirs {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.an-conflict summary {
+  cursor: pointer;
+  color: var(--g-darkgray);
+}
+
+.an-theirs {
+  font: var(--g-ui) / 1.55 var(--g-body);
+  color: var(--g-dark);
+}
+
+.an-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.an-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--g-line);
+  font: var(--g-meta) / 1.3 var(--g-code);
+}
+
+.an-panel .an-actions button {
+  flex: none;
+  padding-inline: 6px;
+  border: 0;
+  white-space: nowrap;
+}
+
+.an-kinds {
+  display: inline-flex;
+}
+
+.an-kinds .an-glyph {
+  width: 16px;
+  height: 16px;
+  font-size: 10px;
+}
+
+.an-kinds button[aria-pressed="false"] .an-glyph {
+  opacity: 0.45;
+}
+
+.an-panel .an-delete {
+  color: var(--an-contra-ink);
+}
+
+.an-panel .an-actions .an-delete {
+  margin-inline-start: auto;
+}
+
+.an-orphans {
+  display: grid;
+  gap: 8px;
+  margin-block-start: 16px;
+}
+
+/* Toast */
+
+.an-toast {
+  position: fixed;
+  inset-block-end: 32px;
+  inset-inline-start: calc(var(--g-panel-left) + 12px);
+  z-index: 10002;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: min(480px, 60vw);
+  padding: 6px 6px 6px 12px;
+  background: var(--g-surface);
+  color: var(--g-dark);
+  border: 1px solid var(--g-darkgray);
+}
+
+.an-toast > span {
+  padding-block: 3px;
+}
+
+#outerContainer:has(#viewerContainer.pdfPresentationMode) ~ .an-panel {
+  display: none;
+}
