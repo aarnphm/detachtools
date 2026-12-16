@@ -474,8 +474,23 @@ body,
   border: 0;
 }
 
-#outerContainer #toolbarViewerRight {
+#outerContainer #toolbarViewerRight > :not(:has(#downloadButton)),
+#outerContainer #printButton {
   display: none !important;
+}
+
+#outerContainer #toolbarViewer {
+  justify-content: flex-start;
+}
+
+#outerContainer #toolbarViewerMiddle {
+  position: static;
+  transform: none;
+  margin-inline-start: auto;
+}
+
+#outerContainer #toolbarViewerRight {
+  margin-inline-end: var(--g-panel-gap);
 }
 
 #outerContainer #toolbarViewerLeft > .toolbarButtonSpacer {
