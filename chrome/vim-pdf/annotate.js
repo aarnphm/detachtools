@@ -909,11 +909,23 @@ function setTool(tool) {
   schedule();
 }
 
+const marksButton = h("button", {
+  id: "anMarksButton",
+  class: "toolbarButton",
+  type: "button",
+  title: "marks (M)",
+  "aria-pressed": "false",
+  onclick: () => setPanel(!S.panelOpen),
+}, h("span", {}, "marks"));
+document.getElementById("downloadButton")?.before(marksButton);
+
 function setPanel(open) {
   if (S.panelOpen === open) return false;
   S.panelOpen = open;
   panel.hidden = !open;
   document.documentElement.classList.toggle("an-panel-open", open);
+  marksButton.classList.toggle("toggled", open);
+  marksButton.setAttribute("aria-pressed", String(open));
   // pdf.js refits "auto" and "page-width" zoom on window resize only.
   requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));
   if (!open && panel.contains(document.activeElement)) container.focus();

@@ -209,6 +209,12 @@ def run(doc: str) -> None:
     meta = back.inner_text("#anPanel .an-card .an-meta")
     check("card header has no stray null", "null" not in meta, meta)
     back.screenshot(path=str(OUT / "viewer-deeplink.png"))
+    panel_state = "() => [document.getElementById('anPanel').hidden, document.getElementById('anMarksButton').getAttribute('aria-pressed')]"
+    back.click("#anMarksButton")
+    closed = back.evaluate(panel_state)
+    back.click("#anMarksButton")
+    check("toolbar marks button toggles the panel", closed == [True, "false"] and back.evaluate(panel_state) == [False, "true"],
+          [closed, back.evaluate(panel_state)])
     check("no page errors", not errors, errors)
     ctx.close()
 
