@@ -1151,7 +1151,6 @@ const bubble = h(
         title: `${KINDS[kind].label} (${KINDS[kind].key})`,
         onclick: () => markFromSelection(kind, kind !== "mark"),
       },
-      glyph(kind),
       KINDS[kind].label,
     ),
   ),
