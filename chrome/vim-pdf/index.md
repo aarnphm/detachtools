@@ -110,6 +110,64 @@ Garden quote, as the garden's `quoteText`:
 
 A region or page mark has no quote lines. `<src>#page=N` opens the viewer at that page through `redirect.js`. The viewer also reads `#mark=<id>` and scrolls to and opens that mark.
 
+## Sync
+
+Marks sync between machines and to other people through a relay in the garden worker (`aarnphm.github.io`, `worker/pdf-sync*.ts`, path `/pdf-sync/`). The relay stores and forwards sealed blobs. It never sees a key, a mark, a document hash or a URL.
+
+### Model
+
+- One Yjs document per PDF. The SQLite file stays the store: the Yjs updates are its source of truth for synced documents, and `marks` is rebuilt from the Yjs document after every change, so queries, FTS, review and the notes page do not change.
+- Yjs layout: root map `marks`: `mark_id → Y.Map { kind, page, target (JSON string), quote (JSON string), src, title, createdAt, updatedAt, deletedAt, reviewedAt, reviews, body: Y.Text }`. Scalar fields are last-writer-wins. `body` merges per character.
+- Local revisions stay: every change to a mark, local or remote, adds 1 to its `revision`, so `mark.put` keeps its `conflict` check against the local copy. After a remote change the host sends the event below and the client reloads.
+
+### Secrets
+
+All derivations are HKDF-SHA256 with an empty salt; `info` is the quoted string; outputs are 32 bytes unless stated.
+
+| name | derivation | who has it |
+| --- | --- | --- |
+| space secret `S` | 32 random bytes, in `sync.json` | every machine of one person (pairing) |
+| device key | Ed25519 from 32 random bytes, in `sync.json` | one machine |
+| room secret `R` | `HKDF(S, "vim-pdf/room/" + doc)` for your own documents; from the link for joined rooms | writers |
+| room id | `base64url(HKDF(R, "vim-pdf/id")[0:16])` | everyone; the relay keys on it |
+| content key | `HKDF(R, "vim-pdf/enc")`, AES-256-GCM | readers and writers |
+| write key | Ed25519 private key from seed `HKDF(R, "vim-pdf/write")` | writers |
+
+`~/.local/state/vim-pdf/sync.json` (mode 0600): `{ "relay": "https://aarnphm.xyz", "space": "<b64url>", "device": "<b64url seed>" }`. `VIM_PDF_SYNC` moves it; `VIM_PDF_RELAY` overrides `relay`. No file = sync off; every command below except `sync.status` answers `invalid`.
+
+### Sealed entry
+
+`body = nonce (12 bytes) ‖ AES-GCM(contentKey, plaintext, aad = utf8(roomId))`. `plaintext` is UTF-8 JSON `{ "v": 1, "author": <b64url device public key>, "sig": <b64url>, "update": <b64url Yjs update> }` with `sig = Ed25519(device, utf8("vim-pdf/update\n" + roomId + "\n") ‖ sha256(update))`. A receiver drops an entry that fails decryption or the device signature, and keeps the author on the update row.
+
+### Relay HTTP (one Durable Object per room id)
+
+| request | body | answer |
+| --- | --- | --- |
+| `GET /pdf-sync/<room>/log?after=<seq>&limit=<n≤500>` | | `{ entries: [{ seq, body }], head }`; `body` base64url; entries with `seq > after`, ascending |
+| `POST /pdf-sync/<room>/log` | `{ body, pub, sig }` | `{ seq }`. `sig = Ed25519(write key, utf8("vim-pdf/append\n" + room + "\n") ‖ sha256(body bytes))`. The first accepted write stores `pub`; a later `pub` that differs is `403`. |
+| `POST /pdf-sync/<room>/compact` | `{ upto, body, pub, sig }` | `{ seq: upto }`. Replaces every entry with `seq ≤ upto` by one entry at `seq = upto`. `sig` signs `utf8("vim-pdf/compact\n" + room + "\n" + upto + "\n") ‖ sha256(body bytes)`. |
+| `GET /pdf-sync/<room>/ws` (upgrade) | | server sends `{ type: "append", seq, body }` text frames for every new entry, and `{ type: "compact", seq }`; client frames are ignored |
+
+Room id: 22 base64url characters. Limits: body ≤ 512 KiB decoded, room ≤ 16 MiB (`413` beyond; compaction frees it). Errors are `{ error }` with 400, 403, 404, 413. Reads need only the room id.
+
+### Host
+
+- On `doc.open` of a synced document the host pulls the log after its last seen seq, applies it, opens the websocket, and pushes local updates that the relay does not have. Local changes push within 300 ms, merged into one update. Above 256 entries since the last compaction, a writer compacts with `Y.encodeStateAsUpdate`.
+- Offline: updates wait in SQLite and push on the next connection; the viewer's IndexedDB queue is unchanged.
+- Unsolicited message on the port, no `id`: `{ event: "marks.changed", doc }` after a remote update changes marks of `doc`; `{ event: "sync.state", doc, state: "live"|"offline"|"read-only" }`.
+
+| cmd | args | result |
+| --- | --- | --- |
+| `sync.status` | `doc?` | `{ enabled, relay, device }`, plus `{ room, mode: "own"|"write"|"read", head, pending, state }` with `doc` |
+| `share.link` | `doc, mode: "write"|"read"` | `{ url }`; `write` needs a room you can write |
+| `share.join` | `url` | `{ doc, src, title, mode }`. Stores the room for `doc` (table `rooms`), replacing your own room for that document: your marks of `doc` are pushed into it when you can write, and stay local when you cannot. |
+
+Link: `https://aarnphm.xyz/pdf-share#v=1&doc=<sha256>&src=<url-encoded src>&title=<url-encoded>&r=<b64url R>` for write, `…&id=<room id>&k=<b64url content key>` in place of `r` for read. The fragment never reaches a server. The garden page at that path comes later; until then the notes page takes a pasted link.
+
+### Pairing
+
+`bun host/sync.ts init [--relay URL]` writes `sync.json`. `bun host/sync.ts export` prints `vim-pdf-space:<b64url S>`; `bun host/sync.ts import <code>` on another machine writes the same `S` with a new device key. Every document then meets in the same room on both machines.
+
 ## Keys
 
 `vim.js` exports `sequences`, `HELP` and `keyHooks`. A hook is `(event) => boolean`; vim.js calls the hooks after its typing check and before everything else, and consumes the event when one returns true.
