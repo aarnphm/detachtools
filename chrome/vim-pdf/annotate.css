@@ -1,29 +1,28 @@
 :root {
   --g-marks-width: 0px;
   --an-panel-width: clamp(280px, 26vw, 360px);
-  --an-mark-fill: var(--g-peach);
-  --an-question-fill: var(--g-sage);
-  --an-contra-fill: var(--g-salmon);
+  --an-mark-fill: #cdd597;
+  --an-contra-fill: #fdb2a2;
+  --an-mark-ink: #879a39;
+  --an-contra-ink: #d14d41;
   --an-page-ink: #100f0f;
-  --an-contra-ink: #af3029;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --an-contra-ink: #d14d41;
-  }
+  --an-page: #fffcf0;
+  --an-dots: radial-gradient(circle, rgb(16 15 15 / 0.75) 0.9px, transparent 1.1px) 0 100% / 4px 3px repeat-x;
 }
 
 :is(#viewer, .an-panel, .an-bubble) [data-kind="mark"] {
   --an-kind: var(--an-mark-fill);
+  --an-ink: var(--an-mark-ink);
 }
 
 :is(#viewer, .an-panel, .an-bubble) [data-kind="question"] {
-  --an-kind: var(--an-question-fill);
+  --an-kind: var(--an-page);
+  --an-ink: var(--g-dark);
 }
 
 :is(#viewer, .an-panel, .an-bubble) [data-kind="contra"] {
   --an-kind: var(--an-contra-fill);
+  --an-ink: var(--an-contra-ink);
 }
 
 html.an-panel-open {
@@ -105,6 +104,11 @@ html.an-panel-open #vimStatus {
 
 .an-mark[data-region] {
   background: color-mix(in srgb, var(--an-kind) 45%, white);
+}
+
+.an-mark[data-kind="question"],
+.an-mark[data-kind="question"][data-region] {
+  background: var(--an-dots);
 }
 
 .an-mark[data-active] {
@@ -217,15 +221,18 @@ html.an-panel-open #vimStatus {
   outline-offset: -2px;
 }
 
+.an-glyph > span,
+.an-pin > span {
+  text-box: trim-both cap alphabetic;
+}
+
 .an-glyph {
   display: inline-grid;
   place-items: center;
   flex: none;
-  width: 14px;
-  height: 14px;
-  background: var(--an-kind, var(--g-gray));
-  color: var(--an-page-ink);
-  font: 700 9px / 1 var(--g-code);
+  min-width: 1em;
+  color: var(--an-ink, var(--g-gray));
+  font: 700 13px / 1 var(--g-code);
 }
 
 /* Selection bubble */
@@ -527,12 +534,6 @@ html.an-panel-open #vimStatus {
 
 .an-kinds {
   display: inline-flex;
-}
-
-.an-kinds .an-glyph {
-  width: 16px;
-  height: 16px;
-  font-size: 10px;
 }
 
 .an-kinds button[aria-pressed="false"] .an-glyph {

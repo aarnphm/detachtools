@@ -21,9 +21,13 @@
   --g-meta: 12px;
   --g-frame: color-mix(in srgb, var(--g-sage) 30%, var(--g-light));
   --on-accent: #100f0f;
-  --kind-mark: var(--g-peach);
-  --kind-question: var(--g-sage);
-  --kind-contra: var(--g-salmon);
+  --kind-mark: #cdd597;
+  --kind-question: transparent;
+  --kind-contra: #fdb2a2;
+  --ink-mark: #879a39;
+  --ink-question: var(--g-dark);
+  --ink-contra: #d14d41;
+  --dots: radial-gradient(circle, color-mix(in srgb, var(--g-dark) 75%, transparent) 0.9px, transparent 1.1px) 0 100% / 4px 3px repeat-x;
   --hl-alpha: 55%;
   --side: 248px;
   --bar: 44px;
@@ -264,26 +268,32 @@ a {
   color: var(--g-dark);
 }
 
+.glyph > span,
+.k-glyph > span {
+  text-box: trim-both cap alphabetic;
+}
+
 .k-glyph {
   display: inline-grid;
   place-items: center;
-  width: 13px;
-  height: 13px;
-  background: var(--kind, var(--g-gray));
-  color: var(--on-accent);
-  font: 700 9px / 1 var(--g-code);
+  min-width: 1em;
+  color: var(--ink, var(--g-gray));
+  font: 700 12px / 1 var(--g-code);
 }
 
 [data-kind="mark"] {
   --kind: var(--kind-mark);
+  --ink: var(--ink-mark);
 }
 
 [data-kind="question"] {
   --kind: var(--kind-question);
+  --ink: var(--ink-question);
 }
 
 [data-kind="contra"] {
   --kind: var(--kind-contra);
+  --ink: var(--ink-contra);
 }
 
 /* ---------- documents ---------- */
@@ -489,12 +499,11 @@ button.link {
 .glyph {
   display: grid;
   place-items: center;
-  width: 18px;
+  min-width: 18px;
   height: 18px;
   margin-top: 2px;
-  background: var(--kind, var(--g-gray));
-  color: var(--on-accent);
-  font: 700 11px / 1 var(--g-code);
+  color: var(--ink, var(--g-gray));
+  font: 700 15px / 1 var(--g-code);
 }
 
 .content {
@@ -524,6 +533,11 @@ button.link {
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
   padding: 1px 2px;
+}
+
+.hl[data-kind="question"],
+.quote:hover .hl[data-kind="question"] {
+  background: var(--dots);
 }
 
 @media (hover: hover) and (pointer: fine) {

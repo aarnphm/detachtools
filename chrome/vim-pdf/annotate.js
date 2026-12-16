@@ -69,7 +69,7 @@ function h(tag, props, ...children) {
 }
 
 const glyph = (kind) =>
-  h("span", { class: "an-glyph", "data-kind": kind, "aria-hidden": "true" }, KINDS[kind].glyph);
+  h("span", { class: "an-glyph", "data-kind": kind, "aria-hidden": "true" }, h("span", {}, KINDS[kind].glyph));
 const clamp = (n, lo, hi) => Math.min(Math.max(n, lo), hi);
 const compact = (text) => text.replace(/\s/gu, "");
 const round2 = (v) => Math.round(v * 100) / 100;
@@ -1048,7 +1048,7 @@ function paintPage(view, entries = []) {
             title: `${KINDS[mark.kind].label}: page note`,
             onclick: () => activate(mark.id, { open: true }),
           },
-          KINDS[mark.kind].glyph,
+          h("span", {}, KINDS[mark.kind].glyph),
         ),
       );
       continue;

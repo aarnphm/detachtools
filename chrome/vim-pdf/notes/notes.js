@@ -466,12 +466,12 @@ function stepDoc(delta) {
 /* ---------- render ---------- */
 
 const glyph = (kind, extra = "") =>
-  h("span", { class: `glyph ${extra}`.trim(), data: { kind }, title: KINDS[kind]?.label ?? kind, text: KINDS[kind]?.glyph ?? "·" });
+  h("span", { class: `glyph ${extra}`.trim(), data: { kind }, title: KINDS[kind]?.label ?? kind }, h("span", { text: KINDS[kind]?.glyph ?? "·" }));
 
 const countsLine = (counts) =>
   Object.keys(KINDS)
     .filter((k) => counts?.[k])
-    .map((k) => h("span", { class: "count", data: { kind: k } }, h("span", { class: "k-glyph", data: { kind: k }, text: KINDS[k].glyph }), String(counts[k])));
+    .map((k) => h("span", { class: "count", data: { kind: k } }, h("span", { class: "k-glyph", data: { kind: k } }, h("span", { text: KINDS[k].glyph })), String(counts[k])));
 
 function renderDocs() {
   const nav = $("docs");
