@@ -486,11 +486,13 @@ body,
 #outerContainer #toolbarViewerMiddle {
   position: static;
   transform: none;
-  margin-inline-start: auto;
+  order: 2;
+  margin-inline-end: var(--g-panel-gap);
 }
 
 #outerContainer #toolbarViewerRight {
-  margin-inline-end: var(--g-panel-gap);
+  order: 1;
+  margin-inline: auto 6px;
 }
 
 #outerContainer #toolbarViewerLeft > .toolbarButtonSpacer {
