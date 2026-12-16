@@ -15,21 +15,30 @@ With ALIAS arguments, only those.
 
 Activation runs in two passes. First every inactive target is tried at once in
 BatchMode (keys only, no prompts): key hosts come up, unreachable hosts are
-reported and dropped. The rest go one at a time. The password is asked once
-and answered through SSH_ASKPASS to the first password prompt of each host;
-every other prompt (host key, MFA code, device-code message) is shown on the
-terminal. A rejected password is forgotten and asked again, so a typo cannot
-lock the account across hosts. Ctrl-C skips the host in progress. Each socket
+reported and dropped; a host that closed the connection during the burst is
+tried once more on its own. The password is asked once and answered through
+SSH_ASKPASS to the first password prompt of each host; every other prompt (host
+key, MFA code, device-code message) is shown on the terminal, one at a time.
+
+The password goes to one host at a time until a host accepts it, so a typo
+costs one attempt per host you confirm. A rejection asks again: retype to retry
+that host, or press Enter to skip it and keep the password for the next. Once a
+host accepts it, every remaining host gets it at once and each MFA push can be
+approved in any order; a host that still rejects it is retried alone, in case
+pushes are served one at a time. An empty password asks per host instead.
+Ctrl-C skips the host in progress, or every host still connecting. Each socket
 lives as long as the host's ControlPersist.
 """
-import argparse, getpass, glob, os, re, shutil, subprocess, sys, tempfile
-from concurrent.futures import ThreadPoolExecutor
+import argparse, fcntl, getpass, glob, os, re, shutil, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-ASKPASS, MARK, SECRET = "ACTIVATE_BOX_ASKPASS", "ACTIVATE_BOX_MARK", "ACTIVATE_BOX_SECRET"
+ASKPASS, MARK, SECRET, LOCK = "ACTIVATE_BOX_ASKPASS", "ACTIVATE_BOX_MARK", "ACTIVATE_BOX_SECRET", "ACTIVATE_BOX_LOCK"
 PASSWORD_PROMPT = re.compile(r"password[^:\n]*:\s*$", re.I)
 NEEDS_PROMPT = ("Permission denied", "Host key verification failed")
+TRANSIENT = ("Connection closed", "Connection reset", "kex_exchange_identification")
 
 @dataclass
 class Target:
@@ -40,6 +49,18 @@ class Target:
   state: str = ""
   detail: str = ""
 
+@contextmanager
+def tty_lock(path):
+  if not path:
+    yield
+    return
+  with open(path, "a") as f:
+    fcntl.flock(f, fcntl.LOCK_EX)
+    yield
+
+def say(msg, lock=None):
+  with tty_lock(lock): print(msg, file=sys.stderr, flush=True)
+
 def askpass(prompt):
   mark, secretFile = os.environ.get(MARK), os.environ.get(SECRET)
   if mark and secretFile and PASSWORD_PROMPT.search(prompt) and not os.path.exists(mark):
@@ -49,13 +70,15 @@ def askpass(prompt):
       print(secret)
       return 0
   try:
-    if re.search(r"\(yes/no", prompt):
-      with open("/dev/tty", "w") as out, open("/dev/tty") as inp:
-        out.write(prompt)
-        out.flush()
-        print(inp.readline().rstrip("\n"))
-    else:
-      print(getpass.getpass(prompt))
+    with tty_lock(os.environ.get(LOCK)):
+      if re.search(r"\(yes/no", prompt):
+        with open("/dev/tty", "w") as out, open("/dev/tty") as inp:
+          out.write(prompt)
+          out.flush()
+          answer = inp.readline().rstrip("\n")
+      else:
+        answer = getpass.getpass(prompt)
+    print(answer)
   except (OSError, EOFError, KeyboardInterrupt):
     return 1
   return 0
@@ -117,8 +140,8 @@ def run_ssh(base, t, opts, errPath, env=None):
 
 def try_keys(base, t, tmp, timeout):
   rc, err = run_ssh(base, t, ["-o", "BatchMode=yes", "-o", f"ConnectTimeout={timeout}"], tmp/f"{t.alias}.keys")
-  if rc == 0: t.state = "key"
-  elif any(s in err for s in NEEDS_PROMPT): t.state = "prompt"
+  if rc == 0: t.state, t.detail = "key", ""
+  elif any(s in err for s in NEEDS_PROMPT): t.state, t.detail = "prompt", ""
   else: t.state, t.detail = "unreachable", last_line(err)
 
 def tty_ok():
@@ -132,21 +155,67 @@ def ask_secret(prompt):
     print(file=sys.stderr)
     return ""
 
-def try_password(base, t, tmp, timeout, secretFile, self):
+def try_password(base, t, tmp, timeout, secretFile, self, lock):
   mark = tmp/f"{t.alias}.used"
   mark.unlink(missing_ok=True)
-  env = dict(os.environ, SSH_ASKPASS=self, SSH_ASKPASS_REQUIRE="force", **{ASKPASS: "1", MARK: str(mark), SECRET: str(secretFile)})
+  env = dict(os.environ, SSH_ASKPASS=self, SSH_ASKPASS_REQUIRE="force", **{ASKPASS: "1", MARK: str(mark), SECRET: str(secretFile), LOCK: str(lock)})
   opts = ["-o", "BatchMode=no", "-o", "NumberOfPasswordPrompts=1", "-o", f"ConnectTimeout={timeout}"]
   try: rc, err = run_ssh(base, t, opts, tmp/f"{t.alias}.password", env)
   except KeyboardInterrupt:
     print(file=sys.stderr)
-    t.state = "skipped"
+    t.state, t.detail = "skipped", ""
     return False
   if rc == 0:
     t.state, t.detail = "prompted", ""
     return False
   t.state, t.detail = "failed", last_line(err)
   return mark.exists() and "Permission denied" in err
+
+def outcome(t):
+  return f"{t.alias}: up" if t.state == "prompted" else f"{t.alias}: {t.state}{': ' + t.detail if t.detail else ''}"
+
+def fan_out(ts, attempt, lock):
+  rejected = []
+  try:
+    with ThreadPoolExecutor(len(ts)) as pool:
+      futures = {pool.submit(attempt, t): t for t in ts}
+      for f in as_completed(futures):
+        t = futures[f]
+        if f.result(): rejected.append(t)
+        say(outcome(t), lock)
+  except KeyboardInterrupt:
+    print(file=sys.stderr)
+    for t in ts:
+      if t.state != "prompted": t.state, t.detail = "skipped", ""
+    return []
+  return rejected
+
+def unlock(base, prompt, tmp, timeout):
+  secretFile, lock = tmp/"secret", tmp/"tty.lock"
+  secretFile.touch(mode=0o600)
+  self = os.path.abspath(sys.argv[0])
+  attempt = lambda t: try_password(base, t, tmp, timeout, secretFile, self, lock)
+  names = " ".join(t.alias for t in prompt)
+  secretFile.write_text(ask_secret(f"password for {names} (empty: ask per host): "))
+  queue, confirmed = list(prompt), False
+  while queue and not confirmed:
+    t = queue.pop(0)
+    say(f"{t.alias}: {t.user}@{t.hostname} (approve the MFA push if one comes; Ctrl-C skips)")
+    rejected = attempt(t)
+    if rejected:
+      secret = ask_secret(f"{t.alias} rejected the password (typo, no account there, or MFA not approved); retype to retry {t.alias}, empty to skip it: ")
+      if secret:
+        secretFile.write_text(secret)
+        queue.insert(0, t)
+        continue
+    say(outcome(t))
+    confirmed = t.state == "prompted" and bool(secretFile.read_text())
+  if not queue: return
+  say(f"password accepted; trying {len(queue)} host(s) at once: {' '.join(t.alias for t in queue)} (approve each MFA push; Ctrl-C skips them all)")
+  for t in fan_out(queue, attempt, lock):
+    say(f"{t.alias}: retrying alone (approve the MFA push if one comes; Ctrl-C skips)")
+    attempt(t)
+    say(outcome(t))
 
 def activate(base, ts, timeout):
   for t in ts:
@@ -155,23 +224,15 @@ def activate(base, ts, timeout):
   tmp = Path(tempfile.mkdtemp(prefix="activate-box-", dir=os.environ.get("XDG_RUNTIME_DIR")))
   try:
     if pending:
-      print(f"keys: trying {len(pending)} host(s) at once", file=sys.stderr)
+      say(f"keys: trying {len(pending)} host(s) at once")
       with ThreadPoolExecutor(16) as pool: list(pool.map(lambda t: try_keys(base, t, tmp, timeout), pending))
+      for t in pending:
+        if t.state == "unreachable" and any(s in t.detail for s in TRANSIENT): try_keys(base, t, tmp, timeout)
     prompt = [t for t in pending if t.state == "prompt"]
     if prompt and not tty_ok():
       for t in prompt: t.state, t.detail = "needs-tty", "no terminal for the password"
     elif prompt:
-      secretFile = tmp/"secret"
-      secretFile.touch(mode=0o600)
-      names = " ".join(t.alias for t in prompt)
-      secretFile.write_text(ask_secret(f"password for {names} (empty: ask per host): "))
-      self = os.path.abspath(sys.argv[0])
-      for t in prompt:
-        print(f"{t.alias}: {t.user}@{t.hostname} (approve the MFA push if one comes; Ctrl-C skips)", file=sys.stderr)
-        while try_password(base, t, tmp, timeout, secretFile, self):
-          secret = ask_secret(f"{t.alias}: password rejected; type it again (empty: skip, then ask per host): ")
-          secretFile.write_text(secret)
-          if not secret: break
+      unlock(base, prompt, tmp, timeout)
   finally:
     shutil.rmtree(tmp, ignore_errors=True)
 
