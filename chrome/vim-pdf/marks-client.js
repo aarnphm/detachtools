@@ -19,6 +19,7 @@ let port = null;
 let nextId = 1;
 const waiting = new Map();
 const listeners = new Set();
+const subscribers = new Set();
 let state = "idle";
 
 const setState = (next, detail) => {
@@ -28,6 +29,9 @@ const setState = (next, detail) => {
 
 export const hostState = () => state;
 export const onHostState = (fn) => (listeners.add(fn), () => listeners.delete(fn));
+
+/** Unsolicited host messages (no `id`): `{ event: "marks.changed", doc }`, `{ event: "sync.state", doc, state }`. */
+export const onEvent = (fn) => (subscribers.add(fn), () => subscribers.delete(fn));
 
 const fail = (error) => {
   for (const { reject, timer } of waiting.values()) {
@@ -42,6 +46,10 @@ const connect = () => {
   port = chrome.runtime.connectNative(HOST);
   setState("connected");
   port.onMessage.addListener((reply) => {
+    if (reply?.id == null && typeof reply?.event === "string") {
+      for (const fn of subscribers) fn(reply);
+      return;
+    }
     const entry = waiting.get(reply?.id);
     if (!entry) return;
     waiting.delete(reply.id);
@@ -102,3 +110,20 @@ export function quoteMarkdown(mark, title) {
 const DAY_MS = 86_400_000;
 export const nextReview = (mark) =>
   mark.reviewedAt == null ? mark.createdAt + DAY_MS : mark.reviewedAt + 2 ** mark.reviews * DAY_MS;
+
+export const SYNC_INIT = "bun host/sync.ts init";
+export const SYNC_LABEL = { live: "live", offline: "offline", "read-only": "read-only", off: "sync off" };
+
+/** `sync.status` for one document as `{ state: live|offline|read-only|off, mode, room, ... }`. A host
+ * that predates sync answers `invalid` for the command; that reads as sync off. */
+export async function syncStatus(doc) {
+  try {
+    const reply = await call("sync.status", doc ? { doc } : {});
+    if (!reply.enabled) return { ...reply, state: "off" };
+    if (!doc || !reply.room) return { ...reply, state: reply.state ?? "offline" };
+    return { ...reply, state: reply.mode === "read" ? "read-only" : (reply.state ?? "offline") };
+  } catch (error) {
+    if (error instanceof HostError && error.code === "invalid") return { enabled: false, state: "off" };
+    throw error;
+  }
+}

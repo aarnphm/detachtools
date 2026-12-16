@@ -5,12 +5,16 @@ import { HELP, keyHooks, sequences } from "./vim.js";
 import {
   HostError,
   KINDS,
+  SYNC_INIT,
+  SYNC_LABEL,
   call,
   markId,
+  onEvent,
   onHostState,
   quoteMarkdown,
   sha256,
   srcWithoutHash,
+  syncStatus,
   viewerUrl,
 } from "./marks-client.js";
 
@@ -47,6 +51,9 @@ const S = {
   kindFilter: "all",
   orphans: [],
   hashId: null,
+  sync: null,
+  shareOpen: false,
+  reloadWanted: false,
 };
 
 // DOM
@@ -172,9 +179,15 @@ class MarkBook {
   /** The host's marks, then every queued write on top; queued writes go out again. */
   load(marks, ops) {
     const hidden = new Set(this.deletions.filter((d) => !d.committed).map((d) => d.entry.mark.id));
+    const stored = new Set(marks.map((mark) => mark.id));
+    const queued = new Set(ops.map((op) => op.id));
+    for (const [id, entry] of this.entries) {
+      if (entry.status === "saved" && entry.revision > 0 && !stored.has(id) && !queued.has(id) && !this.busy(id))
+        this.entries.delete(id);
+    }
     for (const mark of marks) {
       const local = this.entries.get(mark.id);
-      if (hidden.has(mark.id) || (local && local.status !== "saved")) continue;
+      if (hidden.has(mark.id) || (local && (local.status !== "saved" || this.busy(mark.id)))) continue;
       this.entries.set(mark.id, { mark, revision: mark.revision, status: "saved" });
     }
     for (const op of ops) {
@@ -184,7 +197,7 @@ class MarkBook {
       }
       if (op.doc !== S.doc) continue;
       const known = this.entries.get(op.id);
-      if (known && known.status !== "saved" && known.status !== "pending") continue;
+      if (known && (this.busy(op.id) || (known.status !== "saved" && known.status !== "pending"))) continue;
       this.entries.set(op.id, {
         mark: this.#fromOp(op, known?.mark),
         revision: op.revision,
@@ -219,6 +232,11 @@ class MarkBook {
       createdAt,
       queuedAt: Date.now(),
     };
+  }
+
+  /** An edit inside the debounce or a save on the wire. */
+  busy(id) {
+    return this.#timers.has(id) || this.#inflight.has(id) || this.#dirty.has(id);
   }
 
   get hasPending() {
@@ -465,7 +483,10 @@ class MarkBook {
   }
 }
 
-const book = new MarkBook(() => schedule());
+const book = new MarkBook(() => {
+  schedule();
+  void maybeReload();
+});
 
 // Host reachability. A failed write starts a backoff loop of pings; the first answer reopens the
 // document (when it never opened) and resends the queue.
@@ -500,7 +521,11 @@ function scheduleRetry() {
     S.online = true;
     schedule();
     if (!S.opened) await openDoc();
-    else book.retry();
+    else {
+      book.retry();
+      void refreshSync();
+      void maybeReload();
+    }
   }, retryDelay);
 }
 
@@ -511,6 +536,76 @@ onHostState((state, detail) => {
     schedule();
   }
 });
+
+// Sync (index.md, Sync). The host says when a remote update changed this document's marks; the
+// viewer then reads them again, unless a note is being typed: that waits for blur or the save.
+
+onEvent((message) => {
+  if (!S.doc || message.doc !== S.doc) return;
+  if (message.event === "marks.changed") {
+    S.reloadWanted = true;
+    void maybeReload();
+  } else if (message.event === "sync.state" && message.state in SYNC_LABEL) {
+    S.sync = { ...S.sync, enabled: true, state: message.state };
+    schedule();
+  }
+});
+
+async function refreshSync() {
+  const doc = S.doc;
+  if (!doc) return;
+  try {
+    const status = await syncStatus(doc);
+    if (doc === S.doc) S.sync = status;
+  } catch (error) {
+    if (retryable(error)) hostLost(error);
+  }
+  schedule();
+}
+
+/** The active card's note has focus and words the store does not have yet. */
+function typingNote() {
+  const card = S.activeId && rows.get(S.activeId)?.card;
+  if (!card || document.activeElement !== card.input) return false;
+  const entry = book.entries.get(S.activeId);
+  return !entry || book.busy(S.activeId) || entry.status !== "saved" || card.input.value !== entry.mark.body;
+}
+
+let reloading = false;
+async function maybeReload() {
+  if (!S.reloadWanted || reloading || !S.opened || typingNote()) return;
+  S.reloadWanted = false;
+  reloading = true;
+  const doc = S.doc;
+  let failed = false;
+  try {
+    const marks = [];
+    let cursor;
+    do {
+      const reply = await call("marks.query", { doc, limit: 200, ...(cursor ? { cursor } : {}) });
+      marks.push(...reply.marks);
+      cursor = reply.cursor;
+    } while (cursor);
+    hostAnswered();
+    if (doc !== S.doc) return;
+    if (typingNote()) {
+      S.reloadWanted = true;
+      return;
+    }
+    const ops = await loadPending(S.src).catch(() => []);
+    if (doc !== S.doc) return;
+    book.load(marks, ops);
+    if (S.activeId && !book.entries.has(S.activeId)) S.activeId = null;
+  } catch (error) {
+    failed = true;
+    S.reloadWanted = true;
+    if (retryable(error)) hostLost(error);
+  } finally {
+    reloading = false;
+    schedule();
+  }
+  if (!failed && S.reloadWanted) void maybeReload();
+}
 
 // Geometry. Boxes are fractions of the page, so painted marks survive zoom without repainting;
 // quads are PDF user space (index.md), converted with the page's viewport.
@@ -919,6 +1014,106 @@ const marksButton = h("button", {
 }, h("span", {}, "marks"));
 document.getElementById("downloadButton")?.before(marksButton);
 
+const shareButton = h("button", {
+  id: "anShareButton",
+  class: "toolbarButton",
+  type: "button",
+  title: "share and sync",
+  "aria-haspopup": "dialog",
+  "aria-expanded": "false",
+  "aria-controls": "anShare",
+  onclick: () => setShare(!S.shareOpen),
+}, h("span", {}, "share"));
+marksButton.before(shareButton);
+
+const shareState = h("span", { id: "anShareState", class: "an-share-state" });
+const shareMeta = h("span", { class: "an-share-meta" });
+const copyWrite = h(
+  "button",
+  { id: "anCopyWrite", type: "button", onclick: () => copyShareLink("write") },
+  "copy write link",
+);
+const copyRead = h(
+  "button",
+  { id: "anCopyRead", type: "button", title: "anyone with this link can read the marks", onclick: () => copyShareLink("read") },
+  "copy read link",
+);
+const shareHint = h("p", { id: "anShareHint", class: "an-share-hint", hidden: true });
+const sharePopover = h(
+  "div",
+  { id: "anShare", class: "an-share", role: "dialog", "aria-label": "share this pdf", tabindex: "-1", hidden: true },
+  h("div", { class: "an-share-head" }, h("span", { class: "an-share-label" }, "sync"), shareState, shareMeta),
+  h("div", { class: "an-buttons" }, copyWrite, copyRead),
+  shareHint,
+);
+
+const MODE_LABEL = { own: "your room", write: "joined, can write", read: "joined, read only" };
+
+function renderShare() {
+  const sync = S.sync;
+  const state = !S.doc ? null : S.online === false ? "host" : (sync?.state ?? null);
+  shareState.dataset.sync = state ?? "unknown";
+  fill(
+    shareState,
+    h("span", { class: "an-sync-dot", "aria-hidden": "true" }),
+    state === "host" ? "host offline" : state ? SYNC_LABEL[state] : "checking…",
+  );
+  const on = state != null && state !== "off" && state !== "host";
+  const meta = [];
+  if (on && sync.mode) meta.push(MODE_LABEL[sync.mode] ?? sync.mode);
+  if (on && sync.pending) meta.push(`${sync.pending} pending`);
+  shareMeta.textContent = meta.join(" · ");
+  shareMeta.hidden = !meta.length;
+  const readOnly = state === "read-only" || sync?.mode === "read";
+  copyWrite.disabled = !on || readOnly;
+  copyRead.disabled = !on;
+  copyWrite.title = on && readOnly ? "you can only read this pdf's marks" : "anyone with this link can add and edit marks";
+  shareHint.hidden = state !== "off";
+  if (state === "off") fill(shareHint, h("span", null, "sync is off; to turn it on, run"), h("code", null, SYNC_INIT));
+}
+
+function placeShare() {
+  const rect = shareButton.getBoundingClientRect();
+  const width = sharePopover.offsetWidth;
+  sharePopover.style.top = `${Math.round(rect.bottom + 4)}px`;
+  sharePopover.style.left = `${Math.round(clamp(rect.right - width, 8, Math.max(8, window.innerWidth - width - 8)))}px`;
+}
+
+function setShare(open) {
+  if (S.shareOpen === open) return;
+  const hadFocus = sharePopover.contains(document.activeElement);
+  S.shareOpen = open;
+  sharePopover.hidden = !open;
+  shareButton.setAttribute("aria-expanded", String(open));
+  if (open) {
+    renderShare();
+    placeShare();
+    void refreshSync();
+    (sharePopover.querySelector("button:not(:disabled)") ?? sharePopover).focus();
+  } else if (hadFocus) shareButton.focus();
+}
+
+async function copyShareLink(mode) {
+  if (!ready()) return;
+  try {
+    const { url } = await call("share.link", { doc: S.doc, mode });
+    hostAnswered();
+    if (await copyText(url, `${mode} link copied`)) setShare(false);
+  } catch (error) {
+    if (retryable(error)) hostLost(error);
+    toast(`no ${mode} link: ${error.message}`);
+  }
+}
+
+document.addEventListener(
+  "pointerdown",
+  (event) => {
+    if (S.shareOpen && !sharePopover.contains(event.target) && !shareButton.contains(event.target)) setShare(false);
+  },
+  true,
+);
+window.addEventListener("resize", () => S.shareOpen && placeShare());
+
 function setPanel(open) {
   if (S.panelOpen === open) return false;
   S.panelOpen = open;
@@ -1269,6 +1464,10 @@ function buildCard(id) {
     spellcheck: "true",
   });
   input.addEventListener("input", () => book.update(id, { body: input.value }));
+  input.addEventListener("blur", () => {
+    schedule();
+    void maybeReload();
+  });
   input.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       e.preventDefault();
@@ -1497,8 +1696,10 @@ function renderStatus() {
     else if (S.online === false) parts.push(pending ? `offline, ${pending} pending` : "offline");
     else if (pending) parts.push(`${pending} pending`);
     else if (S.opened) parts.push("saved");
+    if (S.online !== false && S.sync) parts.push(SYNC_LABEL[S.sync.state]);
   }
   statusEl.textContent = parts.join(" · ");
+  statusEl.dataset.sync = S.sync?.state ?? "";
   statusEl.dataset.state =
     S.online === false || count("pending") ? "offline" : count("conflict") || count("error") ? "error" : "ok";
   statusEl.title = S.online === false ? `store unreachable: ${S.offlineReason}` : "";
@@ -1544,6 +1745,7 @@ function schedule() {
     renderPanel();
     renderStatus();
     placeBubble();
+    if (S.shareOpen) renderShare();
   });
 }
 
@@ -1565,7 +1767,8 @@ keyHooks.push((e) => {
   if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "z") return book.canUndo && undo();
   if (mod || e.altKey) return false;
   if (e.key === "Escape") {
-    if (S.tool === "region") setTool("select");
+    if (S.shareOpen) setShare(false);
+    else if (S.tool === "region") setTool("select");
     else if (S.selection) {
       document.getSelection()?.removeAllRanges();
       S.selection = null;
@@ -1642,6 +1845,7 @@ async function openDoc() {
     const ops = await loadPending(S.src).catch(() => []);
     book.load(reply.marks ?? [], ops);
     void reanchorStale(reply.stale ?? []);
+    void refreshSync();
   } catch (error) {
     if (retryable(error)) hostLost(error);
     else toast(`marks unavailable: ${error.message}`);
@@ -1666,7 +1870,7 @@ async function start() {
   if (!pdf) return;
   const run = ++loading;
   book.reset();
-  Object.assign(S, { doc: null, opened: false, activeId: null, orphans: [], selection: null });
+  Object.assign(S, { doc: null, opened: false, activeId: null, orphans: [], selection: null, sync: null, reloadWanted: false });
   S.src = srcWithoutHash(new URLSearchParams(location.search).get("src") ?? app.url ?? "");
   S.pages = pdf.numPages;
   schedule();
@@ -1686,7 +1890,7 @@ async function start() {
 
 window.addEventListener("hashchange", applyHash);
 window.addEventListener("pagehide", () => book.flush());
-document.body.append(panel, bubble, toastEl);
+document.body.append(panel, bubble, sharePopover, toastEl);
 renderSegmented();
 schedule();
 

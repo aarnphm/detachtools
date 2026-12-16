@@ -11,7 +11,7 @@
   </head>
   <body>
     <header id="bar">
-      <div id="brand"><span id="hostDot" data-state="idle"></span>notes</div>
+      <div id="brand"><span id="hostDot" data-state="idle"></span>notes<span id="syncState" hidden></span></div>
       <div id="controls">
         <label id="searchBox">
           <span class="visually-hidden">search marks</span>
@@ -31,7 +31,14 @@
         <button type="button" id="helpButton" class="instrument solo" aria-label="keys">?</button>
       </div>
     </header>
-    <nav id="docs" aria-label="documents"></nav>
+    <nav id="docs" aria-label="documents">
+      <form id="join" autocomplete="off">
+        <label class="visually-hidden" for="joinLink">join a shared pdf</label>
+        <input id="joinLink" type="url" placeholder="paste a share link" spellcheck="false" />
+        <button type="submit" id="joinButton">join</button>
+      </form>
+      <div id="docList"></div>
+    </nav>
     <main id="panel" tabindex="-1">
       <div id="context"></div>
       <div id="offline" hidden></div>

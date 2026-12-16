@@ -71,9 +71,16 @@ if (badIds.length) {
 const ids = [...new Set([extensionId(ext), ...extra])]
 
 const bun = Bun.which("bun") ?? process.execPath
+if (!existsSync(join(import.meta.dir, "node_modules", "yjs"))) {
+  const deps = Bun.spawnSync([bun, "install", "--frozen-lockfile"], { cwd: import.meta.dir, stdout: "inherit", stderr: "inherit" })
+  if (deps.exitCode !== 0) console.error("bun install failed in host/: sync stays off until yjs is installed")
+}
 mkdirSync(STATE, { recursive: true })
-const db = process.env.VIM_PDF_DB ? `export VIM_PDF_DB=${quote(process.env.VIM_PDF_DB)}\n` : ""
-writeFileSync(LAUNCHER, `#!/bin/sh\n${db}exec ${quote(bun)} ${quote(join(import.meta.dir, "host.ts"))} "$@"\n`)
+const exports = ["VIM_PDF_DB", "VIM_PDF_SYNC", "VIM_PDF_RELAY"]
+  .filter((name) => process.env[name])
+  .map((name) => `export ${name}=${quote(process.env[name]!)}\n`)
+  .join("")
+writeFileSync(LAUNCHER, `#!/bin/sh\n${exports}exec ${quote(bun)} ${quote(join(import.meta.dir, "host.ts"))} "$@"\n`)
 chmodSync(LAUNCHER, 0o755)
 console.log(`wrote ${LAUNCHER}`)
 

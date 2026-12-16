@@ -6,9 +6,9 @@ import { dirname, join } from "node:path"
 export const DB_PATH = process.env.VIM_PDF_DB ?? join(homedir(), ".local", "state", "vim-pdf", "marks.sqlite")
 
 const DAY = 86_400_000
-const KINDS = ["mark", "question", "contra"] as const
-const MARK_ID = /^[a-z2-7]{10}$/
-const DOC_ID = /^[0-9a-f]{64}$/
+export const KINDS = ["mark", "question", "contra"] as const
+export const MARK_ID = /^[a-z2-7]{10}$/
+export const DOC_ID = /^[0-9a-f]{64}$/
 const LIMIT = 14_400
 const MAX_PAGE = 100_000
 const REPLY_BUDGET = 768 * 1024
@@ -44,10 +44,23 @@ const MIGRATIONS = [
      INSERT INTO marks_fts(marks_fts, rowid, quote, body) VALUES ('delete', old.seq, old.quote, old.body);
      INSERT INTO marks_fts(rowid, quote, body) VALUES (new.seq, new.quote, new.body);
    END;`,
+  // sync: Yjs updates are append-only; seq orders them for every process sharing the file
+  `CREATE TABLE yupdates(seq INTEGER PRIMARY KEY AUTOINCREMENT, doc TEXT NOT NULL,
+     origin TEXT NOT NULL CHECK (origin IN ('local','remote')), room TEXT NOT NULL DEFAULT '', relay_seq INTEGER,
+     data BLOB NOT NULL, author TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL);
+   CREATE INDEX yupdates_doc ON yupdates(doc, seq);
+   CREATE INDEX yupdates_relay ON yupdates(doc, room, relay_seq);
+   CREATE TABLE sync_docs(doc TEXT PRIMARY KEY, room TEXT NOT NULL, pulled INTEGER NOT NULL DEFAULT 0,
+     pushed INTEGER NOT NULL DEFAULT 0, head INTEGER NOT NULL DEFAULT 0, compacted INTEGER NOT NULL DEFAULT 0,
+     inflight_hash TEXT NOT NULL DEFAULT '', inflight_upto INTEGER NOT NULL DEFAULT 0);
+   CREATE TABLE rooms(doc TEXT PRIMARY KEY, room TEXT NOT NULL, mode TEXT NOT NULL CHECK (mode IN ('write','read')),
+     secret BLOB, content_key BLOB NOT NULL, src TEXT NOT NULL, title TEXT NOT NULL, joined_at INTEGER NOT NULL);
+   CREATE TABLE leases(doc TEXT PRIMARY KEY, owner TEXT NOT NULL, until INTEGER NOT NULL,
+     state TEXT NOT NULL DEFAULT 'offline');`,
 ]
 
 let handle: Database | undefined
-function db(): Database {
+export function db(): Database {
   if (handle) return handle
   mkdirSync(dirname(DB_PATH), { recursive: true })
   const d = new Database(DB_PATH, { create: true, strict: true })
@@ -63,7 +76,7 @@ function db(): Database {
   return d
 }
 
-type Row = Record<string, any>
+export type Row = Record<string, any>
 const SELECT = "SELECT m.*, coalesce(d.title, '') AS title FROM marks m LEFT JOIN documents d ON d.doc = m.doc"
 
 const toMark = (r: Row) => ({
@@ -82,11 +95,11 @@ const toMark = (r: Row) => ({
   ...(r.deleted_at != null && { deletedAt: r.deleted_at }),
 })
 
-const bad = (message: string): never => {
+export const bad = (message: string): never => {
   throw new StoreError("invalid", message)
 }
 const isRecord = (v: unknown): v is Row => typeof v === "object" && v !== null && !Array.isArray(v)
-const str = (v: unknown, name: string, max: number) =>
+export const str = (v: unknown, name: string, max: number) =>
   typeof v === "string" && v.length <= max ? v : bad(`${name} must be a string of at most ${max} chars`)
 const int = (v: unknown, name: string, min: number, max = Number.MAX_SAFE_INTEGER) =>
   typeof v === "number" && Number.isSafeInteger(v) && v >= min && v <= max ? v : bad(`${name} must be an integer in [${min}, ${max}]`)
@@ -94,14 +107,14 @@ const coords = (v: unknown, n: number, name: string) =>
   Array.isArray(v) && v.length === n && v.every((x) => typeof x === "number" && Number.isFinite(x) && Math.abs(x) <= LIMIT)
     ? v.map((x: number) => Math.round(x * 100) / 100)
     : bad(`${name} must be ${n} finite numbers with |v| <= ${LIMIT}`)
-const docId = (v: unknown) => (typeof v === "string" && DOC_ID.test(v) ? v : bad("doc must be 64 lowercase hex digits"))
+export const docId = (v: unknown) => (typeof v === "string" && DOC_ID.test(v) ? v : bad("doc must be 64 lowercase hex digits"))
 const markId = (v: unknown) => (typeof v === "string" && MARK_ID.test(v) ? v : bad("a mark id must match /^[a-z2-7]{10}$/"))
-const srcUrl = (v: unknown) => {
+export const srcUrl = (v: unknown) => {
   const src = str(v, "src", 4096).replace(/#.*$/, "")
   return src ? src : bad("src must not be empty")
 }
 
-function target(v: unknown) {
+export function target(v: unknown) {
   if (!isRecord(v)) return bad("target must be an object")
   const page = int(v.page, "target.page", 1, MAX_PAGE)
   if (v.type === "page") return { type: "page", page }
@@ -121,11 +134,25 @@ function target(v: unknown) {
   return bad("target.type must be text, region or page")
 }
 
-const byId = (id: string) => db().query(`${SELECT} WHERE m.mark_id = ?`).get(id) as Row | null
+export const byId = (id: string) => db().query(`${SELECT} WHERE m.mark_id = ?`).get(id) as Row | null
 const live = (id: string) => {
   const row = byId(id)
   if (!row || row.deleted_at != null) throw new StoreError("not-found", `no mark ${id}`)
   return row
+}
+
+export type MarkFields = { id: string; doc: string; src: string; kind: string; target: Row; body: string }
+
+// with sync on, local writes go into the Yjs document and the marks row is rebuilt from it
+export interface Replication {
+  opened(doc: string): void
+  put(mark: MarkFields, row: Row | null, now: number): void
+  remove(row: Row, now: number): void
+  review(row: Row, now: number): void
+}
+let replication: Replication | undefined
+export const replicate = (r: Replication) => {
+  replication = r
 }
 
 export function ping() {
@@ -146,6 +173,7 @@ export function openDoc(a: Row) {
          bytes = excluded.bytes, last_opened = excluded.last_opened`,
     )
     .run(doc, src, title, pages, bytes, now, now)
+  replication?.opened(doc)
   const order = "ORDER BY m.page, m.created_at, m.mark_id"
   const marks = db().query(`${SELECT} WHERE m.doc = ? AND m.deleted_at IS NULL ${order}`).all(doc) as Row[]
   const stale = db().query(`${SELECT} WHERE m.src = ? AND m.doc != ? AND m.deleted_at IS NULL ${order}`).all(src, doc) as Row[]
@@ -170,7 +198,8 @@ export function putMark(a: Row) {
       if (!row && revision !== 0) throw new StoreError("not-found", `no mark ${id}`)
       if (revision !== stored) throw new StoreError("conflict", `mark ${id} is at revision ${stored}, not ${revision}`, toMark(row!))
       const now = Date.now()
-      if (row)
+      if (replication) replication.put({ id, doc, src, kind, target: t, body }, row, now)
+      else if (row)
         d.query(
           `UPDATE marks SET doc = ?, src = ?, kind = ?, page = ?, target = ?, quote = ?, body = ?, revision = ?,
              updated_at = ?, deleted_at = NULL WHERE mark_id = ?`,
@@ -195,7 +224,8 @@ export function deleteMark(a: Row) {
       const row = live(id)
       if (row.revision !== revision) throw new StoreError("conflict", `mark ${id} is at revision ${row.revision}, not ${revision}`, toMark(row))
       const now = Date.now()
-      d.query("UPDATE marks SET deleted_at = ?, updated_at = ?, revision = ? WHERE mark_id = ?").run(now, now, revision + 1, id)
+      if (replication) replication.remove(row, now)
+      else d.query("UPDATE marks SET deleted_at = ?, updated_at = ?, revision = ? WHERE mark_id = ?").run(now, now, revision + 1, id)
       return { revision: revision + 1 }
     })
     .immediate()
@@ -206,8 +236,9 @@ export function reviewMark(a: Row) {
   const d = db()
   return d
     .transaction(() => {
-      live(id)
-      d.query("UPDATE marks SET reviewed_at = ?, reviews = reviews + 1 WHERE mark_id = ?").run(Date.now(), id)
+      const row = live(id)
+      if (replication) replication.review(row, Date.now())
+      else d.query("UPDATE marks SET reviewed_at = ?, reviews = reviews + 1 WHERE mark_id = ?").run(Date.now(), id)
       return { mark: toMark(byId(id)!) }
     })
     .immediate()
@@ -317,7 +348,7 @@ export function exportDoc(a: Row) {
   return { markdown: blocks.length ? `${blocks.join("\n\n")}\n` : "" }
 }
 
-export const COMMANDS: Record<string, (a: Row) => object> = {
+export const COMMANDS: Record<string, (a: Row) => object | Promise<object>> = {
   ping,
   "doc.open": openDoc,
   "mark.put": putMark,

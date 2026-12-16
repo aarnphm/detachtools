@@ -960,3 +960,98 @@ button.link {
     transition: none !important;
   }
 }
+
+/* ---------- sync ---------- */
+
+#syncState {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font: var(--g-meta) / 1 var(--g-code);
+  color: var(--g-darkgray);
+}
+
+#syncState[hidden] {
+  display: none;
+}
+
+#syncState::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border: 1px solid var(--g-darkgray);
+  border-radius: 50%;
+}
+
+#syncState[data-sync="live"]::before {
+  background: var(--g-sage);
+  border-color: var(--g-dark);
+}
+
+#syncState[data-sync="read-only"]::before {
+  background: var(--g-peach);
+  border-color: var(--g-dark);
+}
+
+#syncState[data-sync="offline"]::before {
+  background: var(--g-salmon);
+  border-color: var(--g-dark);
+}
+
+#docList {
+  display: contents;
+}
+
+#join {
+  display: flex;
+  height: 24px;
+  margin: 4px 14px 8px;
+  border: 1px solid var(--g-darkgray);
+  font: var(--g-meta) / 1 var(--g-code);
+}
+
+#joinLink {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0 8px;
+  border: 0;
+  background: var(--g-light);
+  color: var(--g-dark);
+  font: inherit;
+  outline: none;
+}
+
+#joinLink::placeholder {
+  color: var(--g-darkgray);
+}
+
+#joinLink:focus-visible {
+  outline: 2px solid var(--g-dark);
+  outline-offset: -2px;
+}
+
+#joinButton {
+  flex: none;
+  padding: 0 8px;
+  border: 0;
+  border-inline-start: 1px solid var(--g-line);
+  background: transparent;
+  color: var(--g-darkgray);
+  font: inherit;
+  text-transform: lowercase;
+  transition: background-color 120ms, color 120ms;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  #joinButton:hover {
+    background: var(--g-hover);
+    color: var(--g-hover-ink);
+  }
+}
+
+@media (max-width: 760px) {
+  #join {
+    flex: 0 0 220px;
+    margin: 4px 8px;
+  }
+}

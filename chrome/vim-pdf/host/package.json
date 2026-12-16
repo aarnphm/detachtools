@@ -1,0 +1,8 @@
+{
+  "name": "vim-pdf-host",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "yjs": "13.6.33"
+  }
+}

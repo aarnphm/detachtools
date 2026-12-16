@@ -169,6 +169,7 @@ html.an-panel-open #vimStatus {
 
 .an-bubble,
 .an-panel,
+.an-share,
 .an-toast {
   font: var(--g-meta) / 1.3 var(--g-code);
   color: var(--g-darkgray);
@@ -177,6 +178,7 @@ html.an-panel-open #vimStatus {
 
 .an-bubble button,
 .an-panel button,
+.an-share button,
 .an-toast button {
   appearance: none;
   display: inline-flex;
@@ -207,6 +209,7 @@ html.an-panel-open #vimStatus {
 @media (hover: hover) and (pointer: fine) {
   .an-bubble button:hover,
   .an-panel button:not([aria-pressed="true"]):hover,
+  .an-share button:not(:disabled):hover,
   .an-toast button:hover {
     background: var(--g-hover);
     color: var(--g-hover-ink);
@@ -216,6 +219,7 @@ html.an-panel-open #vimStatus {
 
 .an-bubble :focus-visible,
 .an-panel :focus-visible,
+.an-share :focus-visible,
 .an-toast :focus-visible {
   outline: 2px solid var(--g-dark);
   outline-offset: -2px;
@@ -252,6 +256,8 @@ html.an-panel-open #vimStatus {
 
 .an-bubble[hidden],
 .an-panel[hidden],
+.an-share[hidden],
+.an-share [hidden],
 .an-toast[hidden],
 .an-panel [hidden] {
   display: none !important;
@@ -584,6 +590,102 @@ html.an-panel-open #vimStatus {
   mask-image: var(--an-marks-icon);
 }
 
+#anShareButton::before {
+  -webkit-mask-image: var(--an-share-icon);
+  mask-image: var(--an-share-icon);
+}
+
+/* Share popover, under #anShareButton */
+
+.an-share {
+  position: fixed;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  z-index: 10002;
+  box-sizing: border-box;
+  display: grid;
+  gap: 8px;
+  width: max-content;
+  max-width: min(340px, calc(100vw - 16px));
+  padding: 8px;
+  background: var(--g-surface);
+  border: 1px solid var(--g-darkgray);
+}
+
+.an-share:focus-visible {
+  outline: 2px solid var(--g-dark);
+  outline-offset: -2px;
+}
+
+.an-share-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+
+.an-share-label {
+  color: var(--g-gray);
+}
+
+.an-share-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--g-dark);
+}
+
+.an-share-meta {
+  color: var(--g-darkgray);
+}
+
+.an-sync-dot {
+  width: 7px;
+  height: 7px;
+  border: 1px solid var(--g-darkgray);
+}
+
+[data-sync="live"] > .an-sync-dot {
+  background: var(--g-sage);
+  border-color: var(--g-dark);
+}
+
+[data-sync="read-only"] > .an-sync-dot {
+  background: var(--g-peach);
+  border-color: var(--g-dark);
+}
+
+[data-sync="offline"] > .an-sync-dot,
+[data-sync="host"] > .an-sync-dot {
+  background: var(--g-salmon);
+  border-color: var(--g-dark);
+}
+
+.an-share button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.an-share-hint {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+  margin: 0;
+  color: var(--g-darkgray);
+  line-height: 1.5;
+  text-transform: none;
+}
+
+.an-share-hint code {
+  padding: 1px 6px;
+  color: var(--g-dark);
+  background: var(--g-light);
+  border: 1px solid var(--g-line);
+  white-space: nowrap;
+  user-select: all;
+}
+
 :root {
+  --an-share-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.25'%3E%3Ccircle cx='11.5' cy='3.5' r='1.875'/%3E%3Ccircle cx='4.5' cy='8' r='1.875'/%3E%3Ccircle cx='11.5' cy='12.5' r='1.875'/%3E%3Cpath d='M6.08 6.99l3.84-2.48M6.08 9.01l3.84 2.48'/%3E%3C/svg%3E");
   --an-marks-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.25'%3E%3Crect x='1.625' y='2.625' width='12.75' height='10.75' rx='1'/%3E%3Cpath d='M9.5 2.625v10.75M11.25 5.5h1.75M11.25 8h1.75M11.25 10.5h1.75'/%3E%3C/svg%3E");
 }

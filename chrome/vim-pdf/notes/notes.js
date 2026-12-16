@@ -1,4 +1,16 @@
-import { call, KINDS, nextReview, onHostState, quoteMarkdown, srcWithoutHash, viewerUrl } from "../web/marks-client.js";
+import {
+  call,
+  KINDS,
+  nextReview,
+  onEvent,
+  onHostState,
+  quoteMarkdown,
+  SYNC_INIT,
+  SYNC_LABEL,
+  srcWithoutHash,
+  syncStatus,
+  viewerUrl,
+} from "../web/marks-client.js";
 
 const PAGE = 50;
 const GROUP_PAGE = 200;
@@ -46,6 +58,8 @@ const state = {
   download: null,
   flash: "",
   pending: "",
+  sync: null,
+  joined: new Map(),
 };
 
 /* ---------- time ---------- */
@@ -295,6 +309,65 @@ async function loadReview() {
   renderStatus();
 }
 
+async function refreshSync() {
+  const doc = state.doc;
+  try {
+    const status = await syncStatus(doc || undefined);
+    if (doc === state.doc) state.sync = status;
+  } catch {
+    if (doc === state.doc) state.sync = null;
+  }
+  renderSync();
+}
+
+// A remote update changed marks: read the documents and the loaded part of the list again, in place.
+async function refresh() {
+  loadDocs();
+  if (state.view === "review") return refreshDue();
+  const gen = ++state.gen;
+  const args = listArgs();
+  delete args.cursor;
+  args.limit = Math.min(500, Math.max(args.limit, state.marks.length));
+  try {
+    const reply = await query(args);
+    if (gen !== state.gen) return;
+    state.marks = reply.marks;
+    state.cursor = reply.cursor ?? null;
+    state.done = !reply.cursor;
+    state.error = null;
+  } catch (error) {
+    if (gen !== state.gen) return;
+    state.error = error;
+  }
+  state.loading = false;
+  const top = $("panel").scrollTop;
+  renderList();
+  $("panel").scrollTop = top;
+  refreshDue();
+}
+
+let refreshTimer = 0;
+const refreshSoon = (doc) => {
+  if (state.doc && doc !== state.doc) return loadDocs();
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(refresh, 250);
+};
+
+async function join(url) {
+  if (!url) return;
+  try {
+    const joined = await call("share.join", { url });
+    state.joined.set(joined.doc, { doc: joined.doc, src: joined.src, title: joined.title, mode: joined.mode });
+    $("joinLink").value = "";
+    flash(`joined ${joined.title || "a pdf"}${joined.mode === "read" ? ", read only" : ""}`);
+    await loadDocs();
+    if (state.doc === joined.doc) reload();
+    else setDoc(joined.doc);
+  } catch (error) {
+    flash(`join failed: ${error.message}`);
+  }
+}
+
 async function ping() {
   try {
     const { db, version } = await call("ping");
@@ -330,6 +403,7 @@ const flash = (text) => {
 };
 
 const titleOf = (mark) => mark.title || state.docMap.get(mark.doc)?.title || "untitled";
+const docOf = (doc) => state.docMap.get(doc) ?? state.joined.get(doc);
 const linkOf = (mark) => `${srcWithoutHash(mark.src)}#page=${mark.target.page}`;
 const open = (mark) => mark && window.open(viewerUrl(mark.src, mark.id), "_blank", "noopener");
 const copyQuote = async (mark) => mark && flash((await copy(quoteMarkdown(mark, titleOf(mark)))) ? "copied quote" : "copy refused");
@@ -443,6 +517,7 @@ const readHash = () => {
 
 function reload() {
   saveHash();
+  refreshSync();
   state.selected = null;
   renderControls();
   renderDocs();
@@ -474,7 +549,7 @@ const countsLine = (counts) =>
     .map((k) => h("span", { class: "count", data: { kind: k } }, h("span", { class: "k-glyph", data: { kind: k } }, h("span", { text: KINDS[k].glyph })), String(counts[k])));
 
 function renderDocs() {
-  const nav = $("docs");
+  const nav = $("docList");
   const total = { mark: 0, question: 0, contra: 0 };
   for (const d of state.docs) for (const k in total) total[k] += d.counts?.[k] ?? 0;
   const row = (doc, title, meta, counts) =>
@@ -493,8 +568,8 @@ function renderDocs() {
 
 function renderContext() {
   const ctx = $("context");
-  const doc = state.docMap.get(state.doc);
-  const title = state.doc ? (doc?.title ?? state.marks[0]?.title ?? "document") : "all documents";
+  const doc = docOf(state.doc);
+  const title = state.doc ? (doc?.title || state.marks[0]?.title || "document") : "all documents";
   const n = state.view === "review" ? state.review.list.length : state.marks.length;
   const more = state.view === "review" ? state.review.more : !state.done;
   const noun = { stream: "marks", questions: "open questions", review: "due" }[state.view];
@@ -502,7 +577,7 @@ function renderContext() {
   if (state.kind && state.view !== "questions") bits.push(KINDS[state.kind].label);
   if (state.q.trim()) bits.push(`“${state.q.trim()}”`);
   const actions = [];
-  if (doc) {
+  if (doc?.src) {
     actions.push(h("a", { class: "btn", href: viewerUrl(doc.src), target: "_blank", rel: "noopener", text: "open pdf" }));
     actions.push(h("button", { type: "button", class: "btn", onclick: () => exportDoc(doc.doc), text: "export" }));
   }
@@ -510,7 +585,7 @@ function renderContext() {
     actions.push(h("a", { class: "btn download", href: state.download.url, download: state.download.name, title: state.download.name, text: "↓ download .md" }));
   }
   fill(ctx, 
-    h("div", { class: "ctx-main" }, h("h1", { text: title }), h("span", { class: "ctx-meta", text: [doc ? `${doc.pages} p` : null, ...bits].filter(Boolean).join(" · ") })),
+    h("div", { class: "ctx-main" }, h("h1", { text: title }), h("span", { class: "ctx-meta", text: [doc?.pages ? `${doc.pages} p` : null, ...bits].filter(Boolean).join(" · ") })),
     ...(actions.length ? [h("div", { class: "instrument actions" }, actions)] : []),
   );
 }
@@ -521,6 +596,22 @@ function renderControls() {
   for (const b of $("views").querySelectorAll("button")) b.setAttribute("aria-pressed", String(b.dataset.view === state.view));
   const due = state.due;
   $("dueCount").textContent = due && due.n ? ` ${due.n}${due.more ? "+" : ""}` : "";
+}
+
+// Sync state of the selected document, or "sync off" for every document when there is no sync.json.
+function renderSync() {
+  const el = $("syncState");
+  const sync = state.host.state === "offline" ? null : state.sync;
+  const shown = sync && (state.doc || sync.state === "off") ? sync.state : null;
+  el.hidden = !shown;
+  el.dataset.sync = shown ?? "";
+  el.textContent = shown ? SYNC_LABEL[shown] : "";
+  el.title =
+    shown === "off"
+      ? `sync is off; run ${SYNC_INIT} to turn it on`
+      : shown
+        ? `this pdf: ${SYNC_LABEL[shown]}${sync.pending ? `, ${sync.pending} pending` : ""}`
+        : "";
 }
 
 function renderStatus() {
@@ -839,7 +930,19 @@ function wire() {
     state.host.detail = next === "offline" ? (detail ?? "") : "";
     renderOffline();
     renderStatus();
+    renderSync();
     if (next === "offline") renderList();
+  });
+  onEvent((message) => {
+    if (message.event === "marks.changed") refreshSoon(message.doc);
+    else if (message.event === "sync.state" && message.doc === state.doc && message.state in SYNC_LABEL) {
+      state.sync = { ...state.sync, enabled: true, state: message.state };
+      renderSync();
+    }
+  });
+  $("join").addEventListener("submit", (e) => {
+    e.preventDefault();
+    join($("joinLink").value.trim());
   });
   setInterval(() => state.view !== "review" && document.visibilityState === "visible" && renderDocs(), 60_000);
 }

@@ -22,8 +22,9 @@ Marks follow the garden reader (`aarnphm.github.io`, `quartz/util/pdf-marks.ts`,
 1. Build into the folder Chrome loads: `./build.sh ~/.local/share/chrome-extensions/vim-pdf`.
 2. Register the host once per browser: `bun host/install.ts --browsers chrome,helium`. It writes `~/.local/state/vim-pdf/native-host` and `dev.aarnphm.vimpdf.json` into each browser's `NativeMessagingHosts` folder. The allowed extension id is the hash of the unpacked folder's path, so run it again after the folder moves.
 3. Load `~/.local/share/chrome-extensions/vim-pdf` unpacked.
-
-4. Check it end to end: `uv run e2e.py [out-dir]`. It builds into `out-dir/ext`, registers the host into a throwaway profile with its own database, drives headless Helium (select, `q`, `a`, `A`, region `v`; notes page; `#mark=` link back; reload) and writes screenshots and `result.json`. It never touches the real browsers or the real database.
+4. Sync (optional): `bun host/sync.ts init` on the first machine, `bun host/sync.ts export` there, `bun host/sync.ts import <code>` on each other machine, then restart the browser. See "Sync".
+5. Check it end to end: `uv run e2e.py [out-dir]`. It builds into `out-dir/ext`, registers the host into a throwaway profile with its own database, drives headless Helium (select, `q`, `a`, `A`, region `v`; notes page; `#mark=` link back; reload) and writes screenshots and `result.json`. It never touches the real browsers or the real database.
+6. Check sync: `bun host/sync-e2e.ts [out-dir]` (host processes over stdio, 11 scenarios) and `uv run e2e-sync.py [out-dir]` (three Helium profiles: two paired machines and a reader on a read link). Both start the garden relay from `~/workspace/garden` (`GARDEN` moves it) with `wrangler dev --local` on port 8791 and keep its state in the out dir.
 
 The database is `~/.local/state/vim-pdf/marks.sqlite` (`VIM_PDF_DB` moves it; the installer writes it into the launcher).
 
@@ -33,11 +34,16 @@ The database is `~/.local/state/vim-pdf/marks.sqlite` (`VIM_PDF_DB` moves it; th
 | --- | --- |
 | `host/store.ts` | schema, migrations, queries (bun:sqlite) |
 | `host/host.ts` | native messaging loop: 4-byte little-endian length + JSON, one reply per request |
-| `host/install.ts` | launcher + host manifests, `--browsers`, `--dir`, `--ext`, `--uninstall` |
+| `host/install.ts` | launcher + host manifests, `--browsers`, `--dir`, `--ext`, `--uninstall`; installs `yjs` when missing |
+| `host/ydoc.ts` | Yjs document per PDF, and the rebuild of `marks` rows from it |
+| `host/sync.ts` | sync engine (lease, pull, push, compaction, events) and the `init`, `export`, `import`, `status` CLI |
+| `host/crypto.ts` | HKDF, AES-GCM, Ed25519 over WebCrypto |
+| `host/sync-e2e.ts` | sync check with real host processes and the dev relay |
 | `web/marks-client.js` (source `marks-client.js`) | the one client of the host, shared by the viewer and the notes page |
 | `annotate.js`, `annotate.css` | marks in the viewer: selection, highlights, region tool, the marks panel |
 | `notes/index.html`, `notes/notes.js`, `notes/notes.css` | the notes page over every mark |
 | `e2e.py` | headless Helium check through the real extension and host |
+| `e2e-sync.py` | headless Helium sync check across three profiles and the dev relay |
 
 ## Identity
 
@@ -118,7 +124,7 @@ Marks sync between machines and to other people through a relay in the garden wo
 
 - One Yjs document per PDF. The SQLite file stays the store: the Yjs updates are its source of truth for synced documents, and `marks` is rebuilt from the Yjs document after every change, so queries, FTS, review and the notes page do not change.
 - Yjs layout: root map `marks`: `mark_id → Y.Map { kind, page, target (JSON string), quote (JSON string), src, title, createdAt, updatedAt, deletedAt, reviewedAt, reviews, body: Y.Text }`. Scalar fields are last-writer-wins. `body` merges per character.
-- Local revisions stay: every change to a mark, local or remote, adds 1 to its `revision`, so `mark.put` keeps its `conflict` check against the local copy. After a remote change the host sends the event below and the client reloads.
+- Local revisions stay: every change to a mark, local or remote, adds 1 to its `revision`, so `mark.put` keeps its `conflict` check against the local copy. A review (`reviewedAt`, `reviews`) does not, as without sync. After a remote change the host sends the event below and the client reloads.
 
 ### Secrets
 
@@ -133,7 +139,7 @@ All derivations are HKDF-SHA256 with an empty salt; `info` is the quoted string;
 | content key | `HKDF(R, "vim-pdf/enc")`, AES-256-GCM | readers and writers |
 | write key | Ed25519 private key from seed `HKDF(R, "vim-pdf/write")` | writers |
 
-`~/.local/state/vim-pdf/sync.json` (mode 0600): `{ "relay": "https://aarnphm.xyz", "space": "<b64url>", "device": "<b64url seed>" }`. `VIM_PDF_SYNC` moves it; `VIM_PDF_RELAY` overrides `relay`. No file = sync off; every command below except `sync.status` answers `invalid`.
+`sync.json` (mode 0600) sits beside the database, so `~/.local/state/vim-pdf/sync.json` by default: `{ "relay": "https://aarnphm.xyz", "space": "<b64url>", "device": "<b64url seed>" }`. `VIM_PDF_SYNC` moves it; `VIM_PDF_RELAY` overrides `relay`. No file = sync off: `sync.status` answers `{ enabled: false, relay: "", device: "" }` and the other commands below answer `invalid`. A throwaway `VIM_PDF_DB` (as in `e2e.py`) therefore never syncs.
 
 ### Sealed entry
 
@@ -154,7 +160,7 @@ Room id: 22 base64url characters. Limits: body ≤ 512 KiB decoded, room ≤ 16 
 
 - On `doc.open` of a synced document the host pulls the log after its last seen seq, applies it, opens the websocket, and pushes local updates that the relay does not have. Local changes push within 300 ms, merged into one update. Above 256 entries since the last compaction, a writer compacts with `Y.encodeStateAsUpdate`.
 - Offline: updates wait in SQLite and push on the next connection; the viewer's IndexedDB queue is unchanged.
-- Unsolicited message on the port, no `id`: `{ event: "marks.changed", doc }` after a remote update changes marks of `doc`; `{ event: "sync.state", doc, state: "live"|"offline"|"read-only" }`.
+- Unsolicited message on the port, no `id`: `{ event: "marks.changed", doc }` after a remote update changes marks of `doc`, and after another host process on the same database (another tab, the notes page) writes to `doc`; `{ event: "sync.state", doc, state: "live"|"offline"|"read-only" }`.
 
 | cmd | args | result |
 | --- | --- | --- |
@@ -162,7 +168,7 @@ Room id: 22 base64url characters. Limits: body ≤ 512 KiB decoded, room ≤ 16 
 | `share.link` | `doc, mode: "write"|"read"` | `{ url }`; `write` needs a room you can write |
 | `share.join` | `url` | `{ doc, src, title, mode }`. Stores the room for `doc` (table `rooms`), replacing your own room for that document: your marks of `doc` are pushed into it when you can write, and stay local when you cannot. |
 
-Link: `https://aarnphm.xyz/pdf-share#v=1&doc=<sha256>&src=<url-encoded src>&title=<url-encoded>&r=<b64url R>` for write, `…&id=<room id>&k=<b64url content key>` in place of `r` for read. The fragment never reaches a server. The garden page at that path comes later; until then the notes page takes a pasted link.
+Link: `<relay>/pdf-share#v=1&doc=<sha256>&src=<url-encoded src>&title=<url-encoded>&r=<b64url R>` for write, `…&id=<room id>&k=<b64url content key>` in place of `r` for read; `<relay>` is `https://aarnphm.xyz` unless `sync.json` or `VIM_PDF_RELAY` says otherwise. The fragment never reaches a server. The garden page at that path comes later; until then the notes page takes a pasted link.
 
 ### Pairing
 

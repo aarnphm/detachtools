@@ -91,6 +91,48 @@ SELECT_LINE = """([page, line]) => {
   return range.toString();
 }"""
 STATUS = "() => document.getElementById('anStatus')?.textContent ?? ''"
+SHARE = """() => ({
+  open: !document.getElementById('anShare').hidden,
+  expanded: document.getElementById('anShareButton').getAttribute('aria-expanded'),
+  state: document.getElementById('anShareState').textContent,
+  write: !document.getElementById('anCopyWrite').disabled,
+  read: !document.getElementById('anCopyRead').disabled,
+  hint: document.getElementById('anShareHint').hidden ? '' : document.getElementById('anShareHint').textContent,
+})"""
+# Fake host for the sync side the real host may not have yet: wraps connectNative so chosen commands get
+# canned replies and the test can push unsolicited events; every other command reaches the real host.
+FAKE_HOST = """(() => {
+  const realConnect = chrome.runtime.connectNative.bind(chrome.runtime);
+  const fake = { listeners: [], copied: [], replies: {
+    'sync.status': { enabled: true, relay: 'https://relay.test', device: 'dev', room: 'r'.repeat(22), mode: 'own', head: 3, pending: 0, state: 'live' },
+    'share.link': (m) => ({ url: `https://aarnphm.xyz/pdf-share#v=1&doc=${m.doc}&mode=${m.mode}` }),
+  } };
+  fake.emit = (message) => { for (const fn of fake.listeners) fn(message); };
+  window.__fakeHost = fake;
+  window.__realHost = (cmd, args) => new Promise((resolve, reject) => {
+    const port = realConnect('dev.aarnphm.vimpdf');
+    port.onMessage.addListener((m) => { port.disconnect(); m.ok ? resolve(m) : reject(new Error(m.message)); });
+    port.postMessage({ id: 1, cmd, ...args });
+  });
+  chrome.runtime.connectNative = (name) => {
+    const real = realConnect(name);
+    return {
+      postMessage(message) {
+        const reply = fake.replies[message.cmd];
+        if (!reply) return real.postMessage(message);
+        setTimeout(() => {
+          const body = typeof reply === 'function' ? reply(message) : reply;
+          for (const fn of fake.listeners) fn({ id: message.id, ok: true, ...body });
+        }, 5);
+      },
+      onMessage: { addListener(fn) { fake.listeners.push(fn); real.onMessage.addListener(fn); } },
+      onDisconnect: real.onDisconnect,
+      disconnect: () => real.disconnect(),
+    };
+  };
+  navigator.clipboard.writeText = async (text) => { fake.copied.push(text); };
+})()"""
+REMOTE = "([cmd, args]) => window.__realHost(cmd, args)"
 
 
 def setup() -> str:
@@ -118,7 +160,9 @@ def run(doc: str) -> None:
   with sync_playwright() as p:
     ctx = p.chromium.launch_persistent_context(
       str(PROFILE), executable_path=BROWSER, headless=True, viewport={"width": 1400, "height": 900},
-      args=[f"--disable-extensions-except={EXT}", f"--load-extension={EXT}"])
+      args=[f"--disable-extensions-except={EXT}", f"--load-extension={EXT}"],
+      # The host inherits the browser's environment: keep it off the real sync.json and relay.
+      env={**os.environ, "VIM_PDF_SYNC": str(STATE / "sync.json"), "VIM_PDF_RELAY": "http://127.0.0.1:9"})
     pg = ctx.new_page()
     pg.on("pageerror", lambda e: errors.append(str(e)))
     pg.goto(viewer)
@@ -215,6 +259,129 @@ def run(doc: str) -> None:
     back.click("#anMarksButton")
     check("toolbar marks button toggles the panel", closed == [True, "false"] and back.evaluate(panel_state) == [False, "true"],
           [closed, back.evaluate(panel_state)])
+
+    # Sync UI against the real host: no sync.json in this profile, so sync is off.
+    order = back.evaluate("() => document.getElementById('anShareButton')?.nextElementSibling?.id")
+    icon = back.evaluate("() => getComputedStyle(document.getElementById('anShareButton'), '::before').maskImage")
+    check("share button sits before the marks button, with its icon", order == "anMarksButton" and "svg" in icon, [order, icon[:60]])
+    back.wait_for_function(f"() => /sync off$/.test(({STATUS})())", timeout=10000)
+    check("status shows count, save state and sync state", back.evaluate(STATUS) == "4 marks · saved · sync off", back.evaluate(STATUS))
+    back.click("#anShareButton")
+    back.wait_for_function("() => document.getElementById('anShareState').textContent === 'sync off'", timeout=10000)
+    share = back.evaluate(SHARE)
+    check("share popover opens with sync off and the init hint",
+          share["open"] and share["expanded"] == "true" and not share["write"] and not share["read"]
+          and "bun host/sync.ts init" in share["hint"], share)
+    geo = back.evaluate("() => [document.getElementById('anShare').getBoundingClientRect().toJSON(), document.getElementById('anShareButton').getBoundingClientRect().toJSON()]")
+    check("popover hangs under the share button", abs(geo[0]["top"] - geo[1]["bottom"] - 4) < 1.5 and geo[0]["right"] <= 1400, geo)
+    back.screenshot(path=str(OUT / "viewer-share-off.png"))
+    back.keyboard.press("Escape")
+    share_esc = back.evaluate(SHARE)
+    active_kept = back.evaluate("() => document.querySelectorAll('#viewer .an-mark[data-active]').length") > 0
+    back.click("#anShareButton")
+    back.mouse.click(700, 500)
+    share_out = back.evaluate(SHARE)
+    check("escape and an outside click close the popover; escape keeps the active mark",
+          not share_esc["open"] and share_esc["expanded"] == "false" and active_kept and not share_out["open"], [share_esc, active_kept, share_out])
+    back.focus("#anShareButton")
+    back.keyboard.press("Enter")
+    focus = back.evaluate("() => { const a = document.activeElement; return [document.getElementById('anShare').contains(a), a.matches(':focus-visible'), getComputedStyle(a).outlineStyle]; }")
+    back.keyboard.press("Escape")
+    check("keyboard open moves visible focus into the popover, escape returns it",
+          focus[0] and focus[1] and focus[2] == "solid" and back.evaluate("() => document.activeElement?.id") == "anShareButton",
+          [focus, back.evaluate("() => document.activeElement?.outerHTML.slice(0, 80)")])
+
+    notes.bring_to_front()
+    notes.wait_for_function("() => document.getElementById('syncState').textContent === 'sync off'", timeout=10000)
+    check("notes page shows sync off next to the host dot", not notes.evaluate("() => document.getElementById('syncState').hidden"))
+    notes.fill("#joinLink", f"https://aarnphm.xyz/pdf-share#v=1&doc={doc}&r=AAAA")
+    notes.press("#joinLink", "Enter")
+    notes.wait_for_function("() => /^join failed/.test(document.getElementById('statusLeft').textContent)", timeout=10000)
+    check("join with sync off reports the host refusal", True, notes.inner_text("#statusLeft"))
+    notes.screenshot(path=str(OUT / "notes-sync-off.png"))
+
+    # Sync UI against a fake: sync.status, share.link, share.join and the port events are canned in the page;
+    # marks still come from the real host and SQLite.
+    fk = ctx.new_page()
+    fk.on("pageerror", lambda e: errors.append(str(e)))
+    fk.add_init_script(FAKE_HOST)
+    fk.goto(target or viewer)
+    fk.wait_for_function("() => document.querySelector('#anPanel .an-card textarea')", timeout=20000)
+    fk.wait_for_function(f"() => /^4 marks · saved · live$/.test(({STATUS})())", timeout=15000)
+    check("[fake] status shows live", True, fk.evaluate(STATUS))
+    fk.click("#anShareButton")
+    fk.wait_for_function("() => document.getElementById('anShareState').textContent === 'live'", timeout=5000)
+    share = fk.evaluate(SHARE)
+    fk.screenshot(path=str(OUT / "viewer-share-live.png"))
+    fk.click("#anCopyWrite")
+    fk.wait_for_function("() => window.__fakeHost.copied.length === 1", timeout=5000)
+    copied = fk.evaluate("() => window.__fakeHost.copied[0]")
+    check("[fake] live popover copies a write link and closes",
+          share["write"] and share["read"] and not share["hint"] and f"doc={doc}&mode=write" in copied and not fk.evaluate(SHARE)["open"], [share, copied])
+    fk.evaluate("(doc) => window.__fakeHost.emit({ event: 'sync.state', doc, state: 'read-only' })", doc)
+    fk.wait_for_function(f"() => /read-only$/.test(({STATUS})())", timeout=5000)
+    fk.evaluate("() => { window.__fakeHost.replies['sync.status'] = { ...window.__fakeHost.replies['sync.status'], mode: 'read', state: 'live' }; }")
+    fk.click("#anShareButton")
+    fk.wait_for_function("() => document.getElementById('anShareState').textContent === 'read-only'", timeout=5000)
+    share = fk.evaluate(SHARE)
+    fk.screenshot(path=str(OUT / "viewer-share-readonly.png"))
+    fk.keyboard.press("Escape")
+    check("[fake] read-only: sync.state event reaches the status, write link disabled", not share["write"] and share["read"], share)
+    fk.evaluate("(doc) => window.__fakeHost.replies['sync.status'].mode = 'own'", doc)
+
+    remote = {"doc": doc, "src": src, "kind": "mark", "target": {"type": "page", "page": 2}}
+    fk.evaluate(REMOTE, ["mark.put", {"mark": {**remote, "id": "remoteaaaa", "body": "from another machine"}, "revision": 0}])
+    fk.evaluate("(doc) => window.__fakeHost.emit({ event: 'marks.changed', doc })", doc)
+    fk.wait_for_function(f"() => /^5 marks · saved/.test(({STATUS})())", timeout=10000)
+    check("[fake event, real host] marks.changed reloads the marks", True, fk.evaluate(STATUS))
+
+    active_id = fk.evaluate("() => document.querySelector('#anPanel li:has(.an-card)')?.dataset.id")
+    fk.evaluate(REMOTE, ["mark.put", {"mark": {**remote, "id": "remotebbbb", "body": "second remote"}, "revision": 0}])
+    fk.focus("#anPanel .an-card textarea")
+    fk.keyboard.press("End")
+    fk.keyboard.type(" typed while remote")
+    fk.evaluate("(doc) => window.__fakeHost.emit({ event: 'marks.changed', doc })", doc)
+    fk.wait_for_timeout(150)
+    held = fk.evaluate(STATUS)
+    fk.wait_for_function(f"() => /^6 marks · saved/.test(({STATUS})())", timeout=10000)
+    after = fk.evaluate("""() => { const t = document.querySelector('#anPanel .an-card textarea');
+      return { value: t?.value, focused: document.activeElement === t, id: t?.closest('li')?.dataset.id }; }""")
+    body = next((r["body"] for r in rows() if r["mark_id"] == active_id), "")
+    check("[fake event, real host] reload waits while a note is typed, then keeps the note and the active mark",
+          held.startswith("5 marks") and after["value"].endswith("typed while remote")
+          and after["focused"] and after["id"] == active_id and body.endswith("typed while remote"), [held, after, active_id, body])
+    fk.keyboard.type(" then blur")
+    fk.evaluate("(doc) => { document.activeElement.blur(); window.__fakeHost.emit({ event: 'marks.changed', doc }); }", doc)
+    fk.wait_for_timeout(1500)
+    fk.wait_for_function(f"() => /^6 marks · saved/.test(({STATUS})())", timeout=10000)
+    body = next((r["body"] for r in rows() if r["mark_id"] == active_id), "")
+    check("[fake event, real host] marks.changed right after a blur inside the save delay keeps the note, no conflict",
+          body.endswith("typed while remote then blur") and "conflict" not in fk.evaluate(STATUS), [fk.evaluate(STATUS), body])
+    fk.evaluate(REMOTE, ["mark.delete", {"markId": "remotebbbb", "revision": 1}])
+    fk.evaluate("(doc) => window.__fakeHost.emit({ event: 'marks.changed', doc })", doc)
+    fk.wait_for_function(f"() => /^5 marks · saved/.test(({STATUS})())", timeout=10000)
+    check("[fake event, real host] a mark deleted elsewhere leaves the viewer", True, fk.evaluate(STATUS))
+    fk.screenshot(path=str(OUT / "viewer-remote.png"))
+
+    nf = ctx.new_page()
+    nf.on("pageerror", lambda e: errors.append(str(e)))
+    nf.add_init_script(FAKE_HOST)
+    nf.goto(f"chrome-extension://{ext_id}/notes/index.html#doc={doc}")
+    nf.wait_for_function("() => document.getElementById('syncState').textContent === 'live'", timeout=10000)
+    nf.wait_for_selector("#list .mark", timeout=10000)
+    check("[fake] notes page shows the selected doc live", True)
+    nf.evaluate(REMOTE, ["mark.put", {"mark": {**remote, "id": "remotecccc", "body": "notes refresh check"}, "revision": 0}])
+    nf.evaluate("(doc) => window.__fakeHost.emit({ event: 'marks.changed', doc })", doc)
+    nf.wait_for_function("() => document.getElementById('list').textContent.includes('notes refresh check')", timeout=10000)
+    check("[fake event, real host] notes page refreshes on marks.changed", True)
+    nf.evaluate("""([doc, src]) => { window.__fakeHost.replies['share.join'] = { doc, src, title: 'vim-pdf fixture', mode: 'write' }; }""", [doc, src])
+    nf.keyboard.press("K")
+    nf.wait_for_function("() => !/doc=/.test(location.hash)", timeout=5000)
+    nf.fill("#joinLink", f"https://aarnphm.xyz/pdf-share#v=1&doc={doc}&r=AAAA")
+    nf.press("#joinLink", "Enter")
+    nf.wait_for_function(f"() => location.hash.includes('doc={doc}') && /^joined/.test(document.getElementById('statusLeft').textContent)", timeout=10000)
+    check("[fake] join opens the joined document's view", "vim-pdf fixture" in nf.inner_text("#context h1"), nf.inner_text("#context"))
+    nf.screenshot(path=str(OUT / "notes-sync-live.png"))
     check("no page errors", not errors, errors)
     ctx.close()
 
@@ -235,4 +402,5 @@ def main() -> None:
   sys.exit(1 if failed else 0)
 
 
-main()
+if __name__ == "__main__":
+  main()
