@@ -74,6 +74,8 @@ A publish through the claude-artifacts connector names its file in the tool call
 
 The header of an open session links it to the sessions around it, for every source (Claude desktop forks and spawned sessions, Codex subagent threads, Argon subagent threads, and the earlier part of a continued Claude session). A session that came from another shows `from <parent>`, a plain link. A session with children shows `N threads` and up to six of them by title, oldest first. A click on a child opens its whole transcript in the side panel, so the main thread stays in place; cmd-click opens it alone. The links come from the same `parent` field as the tree in the list.
 
+A Codex side chat names the chat it was forked from in its first record (`forked_from_id`), so it hangs under that chat in the list and its header links back. A message a side chat sends to another chat (`send_message_to_thread`) shows in the receiving chat as a prompt with `sent from <title>` above it; a click opens the sender beside the thread. The side chat's own `read_thread`, `wait_threads` and `send_message_to_thread` steps hold a button that opens the thread they name.
+
 ### Argon
 
 Argon sessions are agy's SQLite files in `~/.gemini/antigravity-cli/`. `argon --tui` keeps its threads there too: its Codex renderer runs with `--remote` and stores no rollouts of its own, so a TUI thread and its subagent threads are ordinary agy conversations. The reader opens a database with `immutable=1` when it has no write-ahead log, and read-only when it has one. When the read-only open fails (agy left a log it never applied, or the server cannot write beside the file), the reader copies the database and its log to `~/.local/state/transcripts/argon-snapshots/` and reads the copy. A failed read is logged to `server.log`. A subagent thread is titled by its role and the first line of its task, and the task shows as its prompt. Threads with no steps and the title-helper runs (a workspace named `argon-title-*`) are left out.
@@ -87,6 +89,8 @@ The list can hold Claude and Codex sessions from other machines. Name them in `~
 ```
 
 `ssh` is a host alias from `~/.ssh/config` that logs in with no prompt (the server runs `ssh -o BatchMode=yes`). At start, and every 60 s while a page is open, `server/devices.ts` asks the host for the size and time of each session file, then copies the ones this machine lacks, or holds an older copy of, into `~/.local/state/transcripts/devices/<name>/` with `tar` over ssh. Subagent files come with their session. A session that also exists here (same id, a compressed or archived Codex thread included) is not copied, so a host that receives this machine's history shows only its own work. The readers, search and live tail then work on the mirror as on local files; a session that is running on the device is at most 60 s behind.
+
+To add a device: give it an alias in `~/.ssh/config` that logs in with no prompt, add `{ "name": "<label>", "ssh": "<alias>" }` to the list in the file, and reload the page. The server reads the file on each pull, so no restart is needed. The shared note `research/notes/transcripts-add-a-device.md` in the workspace has the same steps.
 
 A second row of toggles appears under the sources: `any`, `local`, and one per device. A row from a device shows the device name before its age, and the filter matches the name. The tooltip of a device toggle gives the time of the last pull, or the error when the host could not be reached; the sessions already in the mirror stay listed. Argon sessions and the desktop app's records of a device are not read.
 
@@ -108,7 +112,7 @@ Fork and side-session links come only from the Claude desktop app's records on t
 
 ## Saved view state
 
-The page keeps these in the browser's local storage, so a restart brings them back: the source filter, the device filter, the archived toggle, follow, expand, thinking, the theme, the folded dates, the folded side sessions and the folded task list. The filter text is not kept.
+The page keeps these in the browser's local storage, so a restart brings them back: the filter text, the source filter, the device filter, the archived toggle, follow, expand, thinking, the theme, the folded dates, the folded side sessions and the folded task list.
 
 ## Date groups
 

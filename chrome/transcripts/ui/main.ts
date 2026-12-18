@@ -102,7 +102,7 @@ async function get(path: string, signal?: AbortSignal): Promise<any> {
   return res.json()
 }
 
-const reader = { get, ref: () => current, cwd: () => meta?.cwd, live: isLive }
+const reader = { get, ref: () => current, cwd: () => meta?.cwd, live: isLive, title: (key: string) => sessions.get(key)?.title }
 const tx = new Transcript(reader)
 const search = setupSearch({
   ...reader,
@@ -207,6 +207,7 @@ function visible(): SessionMeta[] {
 }
 
 function searchContent() {
+  store.set("find", find.value)
   clearTimeout(contentTimer)
   contentAbort?.abort()
   const q = find.value.trim()
@@ -847,6 +848,7 @@ scroll.addEventListener("scroll", () => {
   }
 }, { passive: true })
 
+find.value = store.get("find") ?? ""
 find.addEventListener("input", () => {
   searchContent()
   renderRail()
@@ -1011,12 +1013,14 @@ document.addEventListener("click", (event) => {
       return panel.open({ kind: "artifact", source: current.source, id: current.id, artifact })
     }
   }
-  const thread = origin.closest<HTMLAnchorElement>("a[data-thread]")
+  const thread = origin.closest<HTMLElement>("[data-thread]")
   if (thread && !event.metaKey && !event.ctrlKey && !event.shiftKey) {
-    const m = sessions.get(thread.dataset.thread ?? "")
-    if (m) {
+    const key = thread.dataset.thread ?? ""
+    const m = sessions.get(key)
+    const [from, ...rest] = key.split("/")
+    if (m || thread.matches("button, .prompt-from")) {
       event.preventDefault()
-      return panel.open({ kind: "session", source: m.source, id: m.id, title: m.title })
+      return panel.open({ kind: "session", source: m?.source ?? from, id: m?.id ?? rest.join("/"), title: m?.title ?? "thread" })
     }
   }
   if (origin.closest("[data-more=agents]")) {
@@ -1052,6 +1056,7 @@ setInterval(() => {
 
 paintControls()
 paintSources()
+if (find.value) searchContent()
 connect()
 setTimeout(() => {
   if (!online) {

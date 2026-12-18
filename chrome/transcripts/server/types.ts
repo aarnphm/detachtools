@@ -50,6 +50,7 @@ interface Base {
 export interface UserItem extends Base {
   k: "user"
   text: string
+  from?: string
   images?: number
 }
 
@@ -73,6 +74,7 @@ export interface ToolItem extends Base {
   outLen?: number
   ms?: number
   agent?: string
+  thread?: string
   patch?: Patch[]
 }
 

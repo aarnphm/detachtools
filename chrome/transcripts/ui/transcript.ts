@@ -10,6 +10,7 @@ export interface Host {
   ref(): { source: string; id: string } | undefined
   cwd(): string | undefined
   live(): boolean
+  title?(key: string): string | undefined
 }
 
 const RULES = new Set(["compact", "abort", "error"])
@@ -108,6 +109,11 @@ export class Transcript {
 
   private prompt(item: UserItem): HTMLElement {
     const el = h("div", { class: "prompt", "data-id": item.id, "data-cmd": /^[/!]\S/.test(item.text) && !item.text.includes("\n") })
+    if (item.from) {
+      const source = this.host.ref()?.source ?? "codex"
+      const key = `${source}/${item.from}`
+      el.append(h("a", { class: "prompt-from", href: `#/${key}`, "data-thread": key, title: "opens beside this thread; cmd-click opens it alone" }, `sent from ${this.host.title?.(key) ?? `thread ${item.from.slice(0, 8)}`}`))
+    }
     if (item.text) el.append(clamp(item.text, PROMPT_LINES, { tag: "div", cls: "text" }))
     if (item.images) el.append(h("span", { class: "attach" }, `${item.images} ${item.images === 1 ? "image" : "images"} attached`))
     return el
@@ -180,6 +186,10 @@ export class Transcript {
     }
     else if (typeof item.input === "string") out.push(block("input", clamp(item.input, 12)))
     else if (Object.keys(input).length) out.push(block("input", table(input)))
+    if (item.thread) {
+      const key = `${this.host.ref()?.source ?? "codex"}/${item.thread}`
+      out.push(h("button", { type: "button", class: "lone agent-open thread-open", "data-thread": key }, `open ${this.host.title?.(key) ?? "the thread"}`))
+    }
     const failed = item.status === "err"
     if (item.out?.trim()) {
       if (!(what === "edit" && item.patch?.length && !failed)) out.push(block(failed ? "error" : what === "agent" ? "result" : "output", this.output(item)))

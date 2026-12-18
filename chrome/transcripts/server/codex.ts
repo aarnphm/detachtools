@@ -57,7 +57,7 @@ async function listIn(root: string, device?: string): Promise<SessionMeta[]> {
       const head = await Bun.file(path).slice(0, Math.min(s.size, 262144)).text()
       hit = { key, cwd: unquote(lastMatch(head.slice(0, 16384), new RegExp(`"cwd":"${STRING}"`, "g"))), review: AUTO_REVIEW.test(head) }
       const first = head.slice(0, 4096)
-      hit.parent = /"parent_thread_id":"([0-9a-f-]{36})"/.exec(first)?.[1]
+      hit.parent = /"parent_thread_id":"([0-9a-f-]{36})"/.exec(first)?.[1] ?? /"forked_from_id":"([0-9a-f-]{36})"/.exec(first)?.[1]
       hit.nick = unquote(lastMatch(first, new RegExp(`"agent_nickname":"${STRING}"`, "g"))) || undefined
       if (!titles.has(id)) {
         const line = head.split("\n").find((l) => l.includes('"type":"UserMessage"'))
@@ -92,6 +92,12 @@ function convert(payload: any): Item | undefined {
       const text = texts(item.content)
       return text ? { id, t, k: "user", text } : undefined
     }
+    case "FunctionCallOutput": {
+      const sent = /<codex_delegation>\s*<source_thread_id>([0-9a-f-]{36})<\/source_thread_id>\s*<input>([\s\S]*?)<\/input>/.exec(String(item.output ?? ""))
+      if (!sent) return undefined
+      const text = sent[2].replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&").trim()
+      return text ? { id, t, k: "user", text, from: sent[1] } : undefined
+    }
     case "AgentMessage": {
       const text = texts(item.content)
       return text.trim() ? { id, t, k: "text", text } : undefined
@@ -111,7 +117,8 @@ function convert(payload: any): Item | undefined {
     case "McpToolCall": {
       const structured = item.result?.structuredContent
       const out = structured ? (typeof structured.content === "string" ? structured.content : JSON.stringify(structured, null, 2)) : texts(item.result?.content)
-      return { id, t, k: "tool", name: `${item.server}/${item.tool}`, input: item.arguments, status: failed ? "err" : "ok", out: item.error?.message ?? out, ms: span }
+      const thread = item.server === "codex_app" ? (item.arguments?.threadId ?? item.arguments?.targets?.[0]?.threadId) : undefined
+      return { id, t, k: "tool", name: `${item.server}/${item.tool}`, input: item.arguments, status: failed ? "err" : "ok", out: item.error?.message ?? out, ms: span, thread: typeof thread === "string" ? thread : undefined }
     }
     case "FileChange": {
       const files = Object.entries<any>(item.changes ?? {}).map(([file, change]) => ({

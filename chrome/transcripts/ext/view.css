@@ -1583,6 +1583,23 @@ kbd {
   font: 1rem/1.5 var(--body);
 }
 
+.prompt-from {
+  display: block;
+  margin-bottom: 0.375rem;
+  color: var(--darkgray);
+  font: var(--meta) / 1.4 var(--code);
+  text-decoration: underline;
+  text-decoration-color: var(--gray);
+  text-underline-offset: 0.2em;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .prompt-from:hover {
+    color: var(--dark);
+    text-decoration-color: currentColor;
+  }
+}
+
 .prompt .text {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
