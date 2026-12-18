@@ -336,6 +336,59 @@ input {
   text-decoration: none;
 }
 
+.sess[data-child],
+.sess-kids {
+  position: relative;
+  padding-left: calc(0.75rem + var(--depth, 0) * 1rem);
+}
+
+.sess[data-child]::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: -1px;
+  left: calc(1rem + (var(--depth, 1) - 1) * 1rem);
+  border-left: 1px solid var(--line);
+}
+
+.sess-kids {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  min-height: 1.75rem;
+  margin: 0;
+  padding-right: 0.75rem;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  color: var(--darkgray);
+  font: var(--meta) / 1.4 var(--code);
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sess-kids[aria-expanded="true"] {
+  background: var(--surface);
+}
+
+.sess-kids .live {
+  margin-left: auto;
+}
+
+.sess-kids:focus-visible {
+  outline-offset: -2px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .sess-kids:hover {
+    background: var(--surface);
+    color: var(--dark);
+  }
+}
+
 .sess:focus-visible {
   outline-offset: -2px;
 }

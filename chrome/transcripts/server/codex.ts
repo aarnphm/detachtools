@@ -9,7 +9,7 @@ const SESSIONS = join(ROOT, "sessions")
 const STRING = '((?:[^"\\\\]|\\\\.)*)'
 
 const AUTO_REVIEW = /"thread_source":"guardian_review"|"model":"codex-auto-review"/
-const peeked = new Map<string, { key: string; cwd?: string; prompt?: string; review: boolean }>()
+const peeked = new Map<string, { key: string; cwd?: string; prompt?: string; review: boolean; parent?: string; nick?: string }>()
 
 async function names(): Promise<Map<string, string>> {
   const out = new Map<string, string>()
@@ -40,6 +40,9 @@ export async function list(): Promise<SessionMeta[]> {
     if (hit?.key !== key) {
       const head = await Bun.file(path).slice(0, Math.min(s.size, 262144)).text()
       hit = { key, cwd: unquote(lastMatch(head.slice(0, 16384), new RegExp(`"cwd":"${STRING}"`, "g"))), review: AUTO_REVIEW.test(head) }
+      const first = head.slice(0, 4096)
+      hit.parent = /"parent_thread_id":"([0-9a-f-]{36})"/.exec(first)?.[1]
+      hit.nick = unquote(lastMatch(first, new RegExp(`"agent_nickname":"${STRING}"`, "g"))) || undefined
       if (!titles.has(id)) {
         const line = head.split("\n").find((l) => l.includes('"type":"UserMessage"'))
         const text = line ? texts(parse(line)?.payload?.item?.content) : ""
@@ -48,7 +51,7 @@ export async function list(): Promise<SessionMeta[]> {
       peeked.set(path, hit)
     }
     if (hit.review) continue
-    out.push({ source: "codex", id, title: titles.get(id) ?? hit.prompt ?? id.slice(0, 8), path, updatedAt: s.mtimeMs, cwd: hit.cwd })
+    out.push({ source: "codex", id, title: titles.get(id) ?? hit.prompt ?? hit.nick ?? id.slice(0, 8), path, updatedAt: s.mtimeMs, cwd: hit.cwd, parent: hit.parent })
   }
   return out
 }

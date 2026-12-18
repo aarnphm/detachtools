@@ -461,6 +461,51 @@ def main() -> int:
         page.emulate_media(color_scheme="light")
         page.set_viewport_size({"width": 1280, "height": 860})
 
+        # A second server with its own home folder: a Codex thread with two subagent threads.
+        home = work / "home"
+        day = home / ".codex" / "sessions" / "2026" / "01" / "02"
+        day.mkdir(parents=True)
+        root_id, kid_a, kid_b = "01a00000-0000-7000-8000-000000000001", "01a00000-0000-7000-8000-00000000000a", "01a00000-0000-7000-8000-00000000000b"
+        def thread(tid: str, parent: str | None, nick: str | None) -> None:
+            payload = {"id": tid, "cwd": str(VAULT)}
+            if parent:
+                payload |= {"parent_thread_id": parent, "agent_nickname": nick, "thread_source": "subagent"}
+            (day / f"rollout-2026-01-02T00-00-00-{tid}.jsonl").write_text(json.dumps({"timestamp": stamp(), "type": "session_meta", "payload": payload}, separators=(",", ":")) + "\n")
+        thread(root_id, None, None)
+        thread(kid_a, root_id, "Socrates")
+        thread(kid_b, root_id, "Hypatia")
+        (home / ".codex" / "session_index.jsonl").write_text(json.dumps({"id": root_id, "thread_name": "Design the simulator"}) + "\n")
+        side_port = PORT - 1
+        side = subprocess.Popen(["bun", str(HERE / "server" / "main.ts")], env={**env, "HOME": str(home), "TRANSCRIPTS_PORT": str(side_port), "TRANSCRIPTS_STATE": str(work / "side-state")}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            tree = context.new_page()
+            for _ in range(60):
+                try:
+                    tree.goto(f"http://127.0.0.1:{side_port}/", timeout=2000)
+                    break
+                except Exception:
+                    time.sleep(0.25)
+            tree.wait_for_selector(".sess-kids", timeout=8000)
+            titles = lambda: tree.evaluate("() => [...document.querySelectorAll('#sessions .sess')].map((a) => [a.querySelector('.sess-title').textContent, a.hasAttribute('data-child')])")
+            folded = titles()
+            label = tree.inner_text(".sess-kids")
+            check("subagent threads fold under their parent session", folded == [["Design the simulator", False]] and label.split("\n")[0].strip() == "2 subagents", [folded, label])
+            tree.click(".sess-kids")
+            tree.wait_for_selector(".sess[data-child]", timeout=3000)
+            opened = titles()
+            check("the fold opens to the subagent threads, named by their nicknames", opened[0] == ["Design the simulator", False] and sorted(opened[1:]) == [["Hypatia", True], ["Socrates", True]], opened)
+            tree.screenshot(path=str(OUT / "19-subagent-threads.png"))
+            tree.reload()
+            tree.wait_for_selector(".sess[data-child]", timeout=5000)
+            check("an opened fold stays open after a reload", len(titles()) == 3, titles())
+            tree.fill("#find", "Hypatia")
+            tree.wait_for_function("() => document.querySelectorAll('#sessions .sess').length === 1", timeout=3000)
+            check("the filter finds a subagent thread by itself", titles() == [["Hypatia", False]], titles())
+            tree.close()
+        finally:
+            side.terminate()
+            side.wait(timeout=10)
+
         pages = len(context.pages)
         worker.evaluate("id => show('#q=' + encodeURIComponent(id))", "live.jsonl-missing")
         page.wait_for_function("() => /nothing to open/.test(document.getElementById('state').textContent)", timeout=8000)

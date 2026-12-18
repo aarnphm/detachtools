@@ -55,6 +55,8 @@ In the session list each row shows the mark of its source (Claude, OpenAI for Co
 
 A Claude session that published an artifact shows it under its row and in the header of the open session, named by the `<title>` of the published file (the folder name when the file is gone). A click opens it on claude.ai in a new tab, and the list filter matches the artifact's title, id and file path. The server finds these in `server/artifacts.ts` from the `Published <file> at https://claude.ai/artifact/<id>` tool results, and reads only the bytes added since its last look. A file named `<id>.orphaned-<n>.jsonl` holds a title and no conversation, and is left out of the list.
 
+A session started from another one sits under its parent in the list. The parent row gets a fold line (`3 subagents`, or `2 side sessions` for Claude) that opens to the children, indented with a rule at the left. The fold state is kept in the browser, the parent of the open session is always unfolded, and a parent is placed by the newest activity in its group. With text in the filter the list is flat, so a child is found by itself. The parent comes from `parent_thread_id` in a Codex thread's first record, from `parent_conversation_id` in Argon's summaries, and for Claude from the desktop app's records in `~/Library/Application Support/Claude/claude-code-sessions/` (`forkedFromSessionId`, `spawnedFrom`), read in `server/desktop.ts`. Those records also give a Claude session the title it has in the desktop sidebar. A Codex subagent thread with no title is named by its agent nickname, and a scheduled Claude run by its task name.
+
 A path to any `.jsonl` or `.db` transcript opens the same way as an id. Ids match from their first four characters.
 
 ## Live updates

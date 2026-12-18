@@ -2,6 +2,7 @@ import { readdir, stat } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, join } from "node:path"
 import { artifactsIn, collect, named } from "./artifacts"
+import { desktop } from "./desktop"
 import type { Artifact, Item, NoteKind, Reader, SessionMeta, ToolItem } from "./types"
 import { Tail, capPatch, firstLine, lastMatch, parse, unquote } from "./util"
 
@@ -94,6 +95,7 @@ async function peek(path: string, size: number, updatedAt: number): Promise<Sess
     }
   }
   const both = `${head}\n${tail}`
+  if (!title) title = unquote(lastMatch(both, new RegExp(`"agentName":"${STRING}"`, "g")))
   return {
     source: "claude",
     id,
@@ -108,6 +110,7 @@ async function peek(path: string, size: number, updatedAt: number): Promise<Sess
 export async function list(): Promise<SessionMeta[]> {
   const out: SessionMeta[] = []
   const dirs = await readdir(ROOT).catch(() => [] as string[])
+  const app = await desktop()
   await Promise.all(
     dirs.map(async (dir) => {
       const names = await readdir(join(ROOT, dir)).catch(() => [] as string[])
@@ -123,7 +126,8 @@ export async function list(): Promise<SessionMeta[]> {
           hit.meta.artifacts = await artifactsIn(path, s.size).catch(() => undefined)
           peeked.set(path, hit)
         }
-        out.push(hit.meta)
+        const known = app.get(hit.meta.id)
+        out.push(known ? { ...hit.meta, title: known.title || hit.meta.title, parent: known.parent } : hit.meta)
       }
     }),
   )

@@ -229,14 +229,104 @@ function artifactLine(artifacts: Artifact[]): HTMLElement {
   return h("span", { class: "sess-art" }, sourceIcon("artifact", artifacts.length === 1 ? "artifact" : `${artifacts.length} artifacts`), ...artifacts.map(artifactLink))
 }
 
+interface Entry {
+  m: SessionMeta
+  depth: number
+  kids: SessionMeta[]
+  open: boolean
+  at: number
+}
+
+const kidsOpen = new Set<string>()
+try {
+  for (const key of JSON.parse(store.get("transcripts:kids") ?? "[]")) kidsOpen.add(String(key))
+} catch {}
+const togglers = new Map<string, HTMLButtonElement>()
+const parentKey = (m: SessionMeta) => (m.parent && m.parent !== m.id ? `${m.source}/${m.parent}` : undefined)
+
+function arrange(shown: SessionMeta[]): Entry[] {
+  if (find.value.trim()) return shown.map((m) => ({ m, depth: 0, kids: [], open: false, at: m.updatedAt }))
+  const inView = new Set(shown.map(keyOf))
+  const kids = new Map<string, SessionMeta[]>()
+  const roots: SessionMeta[] = []
+  for (const m of shown) {
+    const up = parentKey(m)
+    if (up && inView.has(up)) kids.set(up, [...(kids.get(up) ?? []), m])
+    else roots.push(m)
+  }
+  const forced = new Set<string>()
+  for (let at = current ? sessions.get(keyOf(current)) : undefined, hops = 0; at && hops < 16; hops++) {
+    const up = parentKey(at)
+    if (!up) break
+    forced.add(up)
+    at = sessions.get(up)
+  }
+  const latest = new Map<string, number>()
+  const span = (m: SessionMeta, seen: Set<string>): number => {
+    const key = keyOf(m)
+    if (seen.has(key)) return m.updatedAt
+    seen.add(key)
+    const at = Math.max(m.updatedAt, ...(kids.get(key) ?? []).map((kid) => span(kid, seen)))
+    latest.set(key, at)
+    return at
+  }
+  for (const root of roots) span(root, new Set())
+  const out: Entry[] = []
+  const placed = new Set<string>()
+  const place = (m: SessionMeta, depth: number, at: number) => {
+    const key = keyOf(m)
+    if (placed.has(key)) return
+    placed.add(key)
+    const mine = kids.get(key) ?? []
+    const open = mine.length > 0 && (kidsOpen.has(key) || forced.has(key))
+    out.push({ m, depth, kids: mine, open, at })
+    if (open) for (const kid of mine) place(kid, depth + 1, at)
+  }
+  for (const root of roots.sort((a, b) => latest.get(keyOf(b))! - latest.get(keyOf(a))!)) place(root, 0, latest.get(keyOf(root))!)
+  const hidden = new Set<string>()
+  const hide = (key: string) => {
+    for (const kid of kids.get(key) ?? []) {
+      if (hidden.has(keyOf(kid))) continue
+      hidden.add(keyOf(kid))
+      hide(keyOf(kid))
+    }
+  }
+  for (const entry of [...out]) if (!entry.open) hide(keyOf(entry.m))
+  for (const m of shown) if (!placed.has(keyOf(m)) && !hidden.has(keyOf(m))) place(m, 0, m.updatedAt)
+  return out
+}
+
+function toggler(entry: Entry, now: number): HTMLButtonElement {
+  const key = keyOf(entry.m)
+  let button = togglers.get(key)
+  if (!button) {
+    button = h("button", { type: "button", class: "sess-kids", "data-key": key })
+    button.addEventListener("click", () => {
+      if (button!.getAttribute("aria-expanded") === "true") kidsOpen.delete(key)
+      else kidsOpen.add(key)
+      store.set("transcripts:kids", JSON.stringify([...kidsOpen]))
+      renderRail()
+    })
+    togglers.set(key, button)
+  }
+  const n = entry.kids.length
+  const word = entry.m.source === "claude" ? (n === 1 ? "side session" : "side sessions") : n === 1 ? "subagent" : "subagents"
+  const live = entry.kids.some((kid) => now - kid.updatedAt < LIVE_MS)
+  button.setAttribute("aria-expanded", String(entry.open))
+  button.style.setProperty("--depth", String(entry.depth))
+  button.replaceChildren(h("span", { class: "caret" }), h("span", null, `${n} ${word}`), live && !entry.open ? h("span", { class: "live" }, "live") : "")
+  return button
+}
+
 function renderRail() {
   const now = Date.now()
-  const shown = visible()
+  const shown = arrange(visible())
   const focused = document.activeElement instanceof HTMLAnchorElement ? document.activeElement.dataset.key : undefined
   const nodes: Node[] = []
   let group = ""
-  for (const m of shown) {
-    const name = dayGroup(m.updatedAt, now)
+  for (const entry of shown) {
+    const m = entry.m
+    const name = dayGroup(entry.at, now)
     if (name !== group) {
       group = name
       nodes.push(h("h3", { class: "day" }, name))
@@ -268,7 +358,10 @@ function renderRail() {
     if (hit) row.append(h("span", { class: "sess-hit" }, hit.snippet))
     if (current && key === keyOf(current)) row.setAttribute("aria-current", "page")
     else row.removeAttribute("aria-current")
+    row.style.setProperty("--depth", String(entry.depth))
+    row.toggleAttribute("data-child", entry.depth > 0)
     nodes.push(row)
+    if (entry.kids.length) nodes.push(toggler(entry, now))
   }
   if (!shown.length && online) {
     const q = find.value.trim()
@@ -289,9 +382,10 @@ function renderBar() {
   if (!meta || !current) return
   bar.hidden = false
   state.replaceChildren()
-  title.textContent = meta.title
-  title.title = meta.title
-  document.title = `${meta.title} · transcripts`
+  const name = sessions.get(keyOf(current))?.title ?? meta.title
+  title.textContent = name
+  title.title = name
+  document.title = `${name} · transcripts`
   const cell = (name: string, value: string | undefined, extra: Record<string, string> = {}) =>
     value ? h("div", extra, h("dt", { class: "sr" }, name), h("dd", { title: value }, value)) : ""
   const live = isLive()
