@@ -16,6 +16,7 @@ Writes screenshots and result.json to OUT_DIR. Exit 1 on any failed check.
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -68,7 +69,7 @@ def main() -> int:
     work = pathlib.Path(os.path.realpath(tempfile.mkdtemp(prefix="transcripts-e2e-")))
     ext = work / "ext"
     shutil.copytree(EXT, ext, ignore=shutil.ignore_patterns("view.js", "chunks", "icon-*.png", "katex"))
-    env = {**os.environ, "TRANSCRIPTS_PORT": str(PORT), "TRANSCRIPTS_EXT": str(ext), "TRANSCRIPTS_STATE": str(work / "state")}
+    env = {**os.environ, "TRANSCRIPTS_PORT": str(PORT), "TRANSCRIPTS_EXT": str(ext), "TRANSCRIPTS_STATE": str(work / "state"), "TRANSCRIPTS_DEVICES": str(work / "no-devices.json")}
 
     fixture = OUT / "fixture" / "live.jsonl"
     (VAULT / "sub").mkdir(parents=True, exist_ok=True)
@@ -341,16 +342,20 @@ def main() -> int:
         bar = page.evaluate("getComputedStyle(document.getElementById('sessions'), '::-webkit-scrollbar').width")
         check("scrollbars are 8px and styled by the page", bar == "8px", bar)
 
-        places = "['copy', 'theme'].map(id => { const r = document.getElementById(id).getBoundingClientRect(); return [r.left, r.width] })"
+        places = "['copy', 'theme', 'open'].map(id => { const r = document.getElementById(id).getBoundingClientRect(); return [r.left, r.width] })"
         still = page.evaluate(places)
         page.click("#copy")
-        page.wait_for_function("() => document.getElementById('copy').textContent !== 'copy id'", timeout=3000)
+        page.wait_for_function("() => document.getElementById('copy').textContent !== 'copy'", timeout=3000)
         check("copy id keeps every control in place", page.evaluate(places) == still, [still, page.evaluate(places)])
 
         agents = fixture.with_suffix("") / "subagents"
         agents.mkdir(parents=True, exist_ok=True)
         (agents / "agent-abc123.meta.json").write_text(json.dumps({"agentType": "general-purpose", "toolUseId": "toolu_agent"}))
         (agents / "agent-abc123.jsonl").write_text(record("user", "s1", "count files under docs/") + record("assistant", "s2", [{"type": "text", "text": "looking in docs/."}]))
+        flow = agents / "workflows" / "wf_e2e"
+        flow.mkdir(parents=True, exist_ok=True)
+        (flow / "agent-wf777.meta.json").write_text(json.dumps({"agentType": "workflow-subagent", "description": "search:Allocator bounds", "inWorkflowRun": True}))
+        (flow / "agent-wf777.jsonl").write_text(record("user", "w1", "find the allocator bounds") + record("assistant", "w2", [{"type": "text", "text": "reading the papers."}]))
         with fixture.open("a") as f:
             f.write(record("assistant", "a5", [{"type": "tool_use", "id": "toolu_agent", "name": "Agent", "input": {"description": "Count files in docs", "prompt": "count files under docs/", "subagent_type": "general-purpose"}}]))
             f.write(record("user", "r3", [{"type": "tool_result", "tool_use_id": "toolu_agent", "content": "3 files"}], toolUseResult={"agentId": "abc123"}))
@@ -363,6 +368,14 @@ def main() -> int:
         page.wait_for_function("() => document.getElementById('side-body').textContent.includes('found 3 files.')", timeout=6000)
         check("a subagent transcript opens in the side panel and follows new records", page.inner_text("#side-title") == "Count files in docs", page.inner_text("#side-title"))
         page.screenshot(path=str(OUT / "12-subagent-panel.png"))
+        page.keyboard.press("Escape")
+        page.wait_for_selector("#readout .agents a[data-agent]", timeout=6000)
+        listed = page.evaluate("() => [document.querySelector('#readout .agents .thread-label').textContent, [...document.querySelectorAll('#readout .agents a[data-agent]')].map((a) => [a.dataset.agent, a.textContent]).sort()]")
+        check("the header lists the session's subagents, with the ones a workflow ran", listed == ["2 subagents", [["abc123", "general-purpose"], ["wf777", "search:Allocator bounds"]]], listed)
+        here = page.evaluate("() => location.hash")
+        page.click("#readout .agents a[data-agent=wf777]")
+        page.wait_for_function("() => document.querySelector('#side-body .prompt')?.textContent.includes('find the allocator bounds')", timeout=5000)
+        check("a workflow subagent opens beside the thread from the header", page.inner_text("#side-title") == "search:Allocator bounds" and page.evaluate("() => location.hash") == here, [page.inner_text("#side-title"), page.evaluate("() => location.hash")])
         page.keyboard.press("Escape")
 
         # A click on a turn number shows that turn's markdown source.
@@ -401,6 +414,13 @@ def main() -> int:
         cell = page.evaluate("() => { const c = document.querySelector('#readout .src-cell'); return [c.textContent.trim(), c.querySelector('svg')?.getAttribute('aria-label')] }")
         check("the header names the source by its mark alone", cell == ["claude", "claude"], str(cell))
         page.screenshot(path=str(OUT / "18-artifacts.png"))
+        page.click("#readout .arts a")
+        page.wait_for_selector("#side-body iframe.side-frame", timeout=6000)
+        framed = page.frame_locator("#side-body iframe.side-frame").locator("p").inner_text(timeout=6000)
+        frame = page.evaluate("() => { const f = document.querySelector('#side-body iframe.side-frame'); return [f.getAttribute('sandbox'), document.getElementById('side-title').textContent, document.querySelector('#side-body .side-open a').href] }")
+        check("a click on the artifact shows the published file in a sandboxed frame beside the thread", framed == "3 files" and frame == ["allow-scripts allow-popups", "File count study", "https://claude.ai/artifact/E2Efixture0000000000000"], [framed, frame])
+        page.screenshot(path=str(OUT / "23-artifact-panel.png"))
+        page.keyboard.press("Escape")
 
         # Open an older-style structured edit in its own transcript.
         edit = OUT / "fixture" / "edit.jsonl"
@@ -472,32 +492,192 @@ def main() -> int:
                 payload |= {"parent_thread_id": parent, "agent_nickname": nick, "thread_source": "subagent"}
             (day / f"rollout-2026-01-02T00-00-00-{tid}.jsonl").write_text(json.dumps({"timestamp": stamp(), "type": "session_meta", "payload": payload}, separators=(",", ":")) + "\n")
         thread(root_id, None, None)
+        with (day / f"rollout-2026-01-02T00-00-00-{root_id}.jsonl").open("a") as f:
+            made = {"content": [{"type": "text", "text": "{}"}], "_meta": {"openai/resourceActivities": {"version": 1, "resources": [{"id": "page_" + "ab" * 16, "url": "https://chatgpt.com/space/page_" + "ab" * 16, "activities": ["created"], "title": "Simulator plan"}]}}}
+            item = {"type": "McpToolCall", "id": "exec-1", "server": "codex_apps", "tool": "chatgpt_space.create_page", "arguments": {"title": "Simulator plan", "initial_blocks": ["## Goal", "Count **scheduled positions** per task."]}, "status": "completed", "result": {"content": [{"type": "text", "text": json.dumps(made, separators=(",", ":"))}], "isError": False}}
+            f.write(json.dumps({"timestamp": stamp(), "type": "event_msg", "payload": {"type": "item_completed", "item": item}}, separators=(",", ":")) + "\n")
         thread(kid_a, root_id, "Socrates")
         thread(kid_b, root_id, "Hypatia")
         (home / ".codex" / "session_index.jsonl").write_text(json.dumps({"id": root_id, "thread_name": "Design the simulator"}) + "\n")
+        # Claude sessions in the same home: one the desktop app archived, and a prompt-only session that continued in another.
+        proj = home / ".claude" / "projects" / "-fixture"
+        proj.mkdir(parents=True)
+        stub_id, cont_id, arch_id = "02b00000-0000-4000-8000-000000000001", "02b00000-0000-4000-8000-000000000002", "02b00000-0000-4000-8000-000000000003"
+        tight = lambda *a, **k: json.dumps(json.loads(record(*a, **k)), separators=(",", ":")) + "\n"
+        (proj / f"{stub_id}.jsonl").write_text(tight("user", "s1", "Continue this elsewhere") + json.dumps({"type": "continued-in", "sessionId": stub_id, "continuedInSessionId": cont_id}, separators=(",", ":")) + "\n")
+        (proj / f"{cont_id}.jsonl").write_text(tight("user", "c1", "Continue this elsewhere") + tight("assistant", "c2", [{"type": "text", "text": "The continued reply. " + "pad " * 1200}]) + tight("user", "c3", [{"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "text", "text": json.dumps({"read": "owner", "seq": 2, "slug": "00000000-0000-4000-8000-00000000abcd", "title": "Slab \"page\" study", "updated_at": "2026-01-02T00:00:00Z", "url": "https://claude.ai/artifact/ConnectorFixture01", "version": "1-a"}, separators=(",", ":"))}]}]))
+        (proj / f"{arch_id}.jsonl").write_text(tight("user", "a1", "Archived prompt") + tight("assistant", "a2", [{"type": "text", "text": "Archived reply."}]))
+        plan_id, old_id = "02b00000-0000-4000-8000-000000000004", "02b00000-0000-4000-8000-000000000005"
+        use = lambda uid, tid, name, inp: tight("assistant", uid, [{"type": "tool_use", "id": tid, "name": name, "input": inp}])
+        done = lambda uid, tid, text: tight("user", uid, [{"type": "tool_result", "tool_use_id": tid, "content": text}])
+        steps = [{"content": "Read the pool code", "status": "in_progress"}, {"content": "Write the slab arm", "status": "pending"}, {"content": "Run the replay", "status": "pending"}]
+        (proj / f"{plan_id}.jsonl").write_text(tight("user", "p1", "Plan the slab work") + use("p2", "tp1", "mcp__ccd_turn__update_plan", {"items": steps, "scope": "first_task"}) + done("p3", "tp1", "Plan shown (3 steps).") + use("p4", "tp2", "mcp__ccd_turn__update_plan", {"advance": True}) + done("p5", "tp2", "Plan updated") + use("p6", "tp3", "Bash", {"command": "sleep 600", "description": "Replay the trace"}))
+        (proj / f"{old_id}.jsonl").write_text(tight("user", "o1", "Thread from last week") + tight("assistant", "o2", [{"type": "text", "text": "An old reply."}]))
+        os.utime(proj / f"{old_id}.jsonl", (time.time() - 5 * 86400,) * 2)
+        app = home / "Library" / "Application Support" / "Claude" / "claude-code-sessions" / "acct" / "org"
+        app.mkdir(parents=True)
+        (app / "local_arch.json").write_text(json.dumps({"sessionId": "local_arch", "cliSessionId": arch_id, "title": "Shelved work", "isArchived": True}))
+        # A device whose host cannot be reached, with one Codex thread already in its mirror.
+        box_id = "03c00000-0000-7000-8000-000000000001"
+        box = work / "side-state" / "devices" / "box" / ".codex"
+        (box / "sessions" / "2026" / "01" / "02").mkdir(parents=True)
+        (box / "sessions" / "2026" / "01" / "02" / f"rollout-2026-01-02T00-00-00-{box_id}.jsonl").write_text(json.dumps({"timestamp": stamp(), "type": "session_meta", "payload": {"id": box_id, "cwd": "/home/someone/work"}}, separators=(",", ":")) + "\n")
+        (box / "session_index.jsonl").write_text(json.dumps({"id": box_id, "thread_name": "Thread on the box"}) + "\n")
+        (work / "devices.json").write_text(json.dumps([{"name": "box", "ssh": "transcripts-e2e.invalid"}]))
         side_port = PORT - 1
-        side = subprocess.Popen(["bun", str(HERE / "server" / "main.ts")], env={**env, "HOME": str(home), "TRANSCRIPTS_PORT": str(side_port), "TRANSCRIPTS_STATE": str(work / "side-state")}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        side = subprocess.Popen(["bun", str(HERE / "server" / "main.ts")], env={**env, "HOME": str(home), "TRANSCRIPTS_PORT": str(side_port), "TRANSCRIPTS_STATE": str(work / "side-state"), "TRANSCRIPTS_DEVICES": str(work / "devices.json")}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             tree = context.new_page()
+            pages_before = len(context.pages)
             for _ in range(60):
                 try:
                     tree.goto(f"http://127.0.0.1:{side_port}/", timeout=2000)
                     break
                 except Exception:
                     time.sleep(0.25)
-            tree.wait_for_selector(".sess-kids", timeout=8000)
-            titles = lambda: tree.evaluate("() => [...document.querySelectorAll('#sessions .sess')].map((a) => [a.querySelector('.sess-title').textContent, a.hasAttribute('data-child')])")
-            folded = titles()
-            label = tree.inner_text(".sess-kids")
-            check("subagent threads fold under their parent session", folded == [["Design the simulator", False]] and label.split("\n")[0].strip() == "2 subagents", [folded, label])
-            tree.click(".sess-kids")
-            tree.wait_for_selector(".sess[data-child]", timeout=3000)
+            tree.wait_for_selector(".sess[data-child]", timeout=8000)
+            every = lambda: tree.evaluate("() => [...document.querySelectorAll('#sessions .sess')].map((a) => [a.querySelector('.sess-title').textContent, a.hasAttribute('data-child')])")
+            tree.wait_for_selector("#devices button[data-device=box]", timeout=8000)
+            remote = tree.evaluate("() => [...document.querySelectorAll('#sessions .sess')].filter((a) => a.querySelector('.dev')).map((a) => [a.querySelector('.sess-title').textContent, a.querySelector('.dev').textContent, a.querySelector('.proj').textContent])")
+            check("a session from a device mirror is listed with the device name", remote == [["Thread on the box", "box", "~/work"]], remote)
+            tree.click("#devices button[data-device=box]")
+            tree.wait_for_function("() => document.querySelectorAll('#sessions .sess').length === 1", timeout=3000)
+            check("the device toggle narrows the list to that device", [t for t, _ in every()] == ["Thread on the box"], every())
+            tree.screenshot(path=str(OUT / "21-devices.png"))
+            tree.click("#sessions .sess")
+            tree.wait_for_function("() => document.getElementById('bar') && !document.getElementById('bar').hidden", timeout=8000)
+            check("a mirrored session opens", "Thread on the box" in tree.inner_text("#bar"), tree.inner_text("#bar"))
+            tree.goto(f"http://127.0.0.1:{side_port}/")
+            tree.wait_for_selector("#devices button[data-device=local]", timeout=8000)
+            tree.click("#devices button[data-device=local]")
+            tree.wait_for_selector(".sess[data-child]", timeout=8000)
+            names = [t for t, _ in every()]
+            check("the local toggle leaves the device's sessions out", "Thread on the box" not in names, names)
+            check("archived sessions are hidden and the toggle counts them", "Shelved work" not in names and tree.inner_text("#archived") == "archived" and tree.get_attribute("#archived", "title") == "1 archived, hidden" and tree.get_attribute("#archived", "aria-pressed") == "false" and tree.evaluate("() => document.getElementById('archived').parentElement.contains(document.getElementById('conn'))"), [names, tree.inner_text("#archived")])
+            linked = tree.evaluate("() => [...document.querySelectorAll('#sessions .sess-art .art')].map((a) => [a.textContent, a.dataset.href, a.title])")
+            check("an artifact published through the connector shows under its session with its own title", linked[0] == ['Slab "page" study', "https://claude.ai/artifact/ConnectorFixture01", "version 2 · opens https://claude.ai/artifact/ConnectorFixture01"] and [a[0] for a in linked[1:]] == ["Simulator plan"], linked)
+            check("a prompt-only session that continued elsewhere is listed once", names.count("Continue this elsewhere") == 1, names)
+            tree.click("#archived")
+            tree.wait_for_selector(".sess[data-archived]", timeout=3000)
+            check("the toggle shows archived sessions", "Shelved work" in [t for t, _ in every()] and tree.get_attribute("#archived", "aria-pressed") == "true", tree.inner_text("#archived"))
+            tree.screenshot(path=str(OUT / "20-archived.png"))
+            tree.click("#archived")
+            tree.wait_for_function("() => !document.querySelector('.sess[data-archived]')", timeout=3000)
+            tree.goto(f"http://127.0.0.1:{side_port}/#/claude/{stub_id}")
+            tree.wait_for_function("(id) => location.hash === '#/claude/' + id", arg=cont_id, timeout=8000)
+            tree.wait_for_function("() => /The continued reply/.test(document.body.textContent)", timeout=8000)
+            check("a link to the prompt-only session opens the session it continued in", tree.locator(".sess[aria-current]").count() == 1, tree.evaluate("() => location.hash"))
+            tree.goto(f"http://127.0.0.1:{side_port}/")
+            tree.wait_for_selector(".sess[data-child]", timeout=8000)
+            titles = lambda: [r for r in every() if r[0] not in ("Continue this elsewhere", "Plan the slab work")]
             opened = titles()
-            check("the fold opens to the subagent threads, named by their nicknames", opened[0] == ["Design the simulator", False] and sorted(opened[1:]) == [["Hypatia", True], ["Socrates", True]], opened)
+            check("subagent threads hang under their parent, named by their nicknames", opened[0] == ["Design the simulator", False] and sorted(opened[1:]) == [["Hypatia", True], ["Socrates", True]], opened)
+            check("the parent row has no fold button", tree.locator("#sessions .sess button").count() == 0, tree.locator("#sessions .sess button").count())
             tree.screenshot(path=str(OUT / "19-subagent-threads.png"))
+            tree.click(".sess[aria-expanded]", modifiers=["Shift"])
+            tree.wait_for_function("() => document.querySelectorAll('#sessions .sess').length === 3", timeout=3000)
+            more = tree.inner_text(".sess-more")
+            check("shift-click hides the subagent threads and leaves a count, with no session opened", titles() == [["Design the simulator", False]] and more == "+2" and tree.evaluate("() => location.hash") in ("", "#") and len(context.pages) == pages_before, [titles(), more])
             tree.reload()
-            tree.wait_for_selector(".sess[data-child]", timeout=5000)
-            check("an opened fold stays open after a reload", len(titles()) == 3, titles())
+            tree.wait_for_selector(".sess-more", timeout=5000)
+            check("hidden subagent threads stay hidden after a reload", len(titles()) == 1, titles())
+            tree.click(".sess[aria-expanded]", modifiers=["Shift"])
+            tree.wait_for_selector(".sess[data-child]", timeout=3000)
+            check("a second shift-click shows them again", len(titles()) == 3, titles())
+            tree.click(".sess:not([data-child])[aria-expanded]")
+            tree.wait_for_selector(".threads a[data-thread]", timeout=8000)
+            links = tree.evaluate("() => [...document.querySelectorAll('.threads a[data-thread]')].map((a) => a.textContent).sort()")
+            check("the open thread links to its subagent threads in the header", links == ["Hypatia", "Socrates"] and "2 threads" in tree.inner_text(".threads"), [links, tree.inner_text(".threads")])
+            pages = tree.evaluate("() => [...document.querySelectorAll('#readout .arts a')].map((a) => [a.textContent, a.href])")
+            check("a Codex page made in the thread is linked from the header", pages == [["Simulator plan", "https://chatgpt.com/space/page_" + "ab" * 16]], pages)
+            tree.click("#readout .arts a")
+            tree.wait_for_selector("#side-body article.prose strong", timeout=6000)
+            shown = [tree.inner_text("#side-title"), tree.inner_text("#side-body article.prose strong"), tree.inner_text("#side-sub")]
+            check("a click on the page shows its text beside the thread", shown[:2] == ["Simulator plan", "scheduled positions"] and "codex page" in shown[2], shown)
+            tree.screenshot(path=str(OUT / "24-codex-page.png"))
+            tree.click(".threads a[data-thread] >> text=Hypatia")
+            tree.wait_for_function("() => !document.getElementById('side').hidden && document.getElementById('side-title').textContent === 'Hypatia'", timeout=5000)
+            check("a click on a subagent thread opens it beside the main thread", tree.evaluate("(id) => location.hash === '#/codex/' + id", root_id) and "codex thread" in tree.inner_text("#side-sub"), [tree.evaluate("() => location.hash"), tree.inner_text("#side-sub")])
+            tree.screenshot(path=str(OUT / "22-thread-links.png"))
+            tree.goto(f"http://127.0.0.1:{side_port}/#/codex/{kid_b}")
+            tree.wait_for_selector(".threads a.thread:not([data-thread])", timeout=8000)
+            back = tree.locator(".threads a.thread:not([data-thread])")
+            check("a subagent thread links back to the thread it came from", back.inner_text() == "Design the simulator" and back.get_attribute("href") == f"#/codex/{root_id}", [back.inner_text(), back.get_attribute("href")])
+            target = "() => { const b = document.getElementById('open'); return [b.dataset.href, b.disabled] }"
+            labels = tree.evaluate("() => ['copy', 'theme', 'open'].map(id => document.getElementById(id).textContent)")
+            check("the session buttons read copy, the theme mode and open", labels == ["copy", "auto", "open"], labels)
+            check("open points a Codex thread at the Codex app", tree.evaluate(target) == [f"codex://threads/{kid_b}", False], tree.evaluate(target))
+            tree.goto(f"http://127.0.0.1:{side_port}/#/claude/{arch_id}")
+            tree.wait_for_function("() => document.getElementById('open').dataset.href.startsWith('claude://code/')", timeout=8000)
+            check("open points a Claude session with a desktop record at that record", tree.evaluate(target) == ["claude://code/local_arch", False], tree.evaluate(target))
+            tree.goto(f"http://127.0.0.1:{side_port}/#/claude/{cont_id}")
+            tree.wait_for_function("() => document.getElementById('open').dataset.href.startsWith('claude://resume')", timeout=8000)
+            check("open resumes a Claude session the desktop app has no record of", tree.evaluate(target) == [f"claude://resume?session={cont_id}", False], tree.evaluate(target))
+            tree.goto(f"http://127.0.0.1:{side_port}/#/codex/{box_id}")
+            tree.wait_for_function("() => document.getElementById('open').disabled && location.hash.startsWith('#/codex/')", timeout=8000)
+            check("open is off for a session that lives on another device", tree.evaluate(target) == ["", True], tree.evaluate(target))
+            tree.goto(f"http://127.0.0.1:{side_port}/#/claude/{plan_id}")
+            tree.wait_for_selector("#dock .plan li", timeout=8000)
+            plan = tree.evaluate("() => [...document.querySelectorAll('#dock .plan li')].map(li => [li.lastChild.textContent, li.dataset.status])")
+            check("a live thread shows its task list with each step's state", plan == [["Read the pool code", "completed"], ["Write the slab arm", "in_progress"], ["Run the replay", "pending"]] and tree.inner_text("#dock .plan-count") == "1/3", [plan, tree.inner_text("#dock .plan-count")])
+            doing = tree.inner_text("#dock .doing")
+            check("a live thread says which step runs and for how long", "bash" in doing and "Replay the trace" in doing and re.search(r"\d+s$", doing.strip()) is not None, doing)
+            before = tree.inner_text("#doing-time")
+            tree.wait_for_function("(t) => document.getElementById('doing-time').textContent !== t", arg=before, timeout=4000)
+            check("the timer counts while the step runs", tree.inner_text("#doing-time") != before, [before, tree.inner_text("#doing-time")])
+            tree.click("#dock .plan-head")
+            folded = tree.evaluate("() => [...document.querySelectorAll('#dock .plan li')].map(li => li.lastChild.textContent)")
+            check("a click on the task count folds the list to the step in progress", folded == ["Write the slab arm"], folded)
+            tree.click("#dock .plan-head")
+            tree.screenshot(path=str(OUT / "25-live-dock.png"))
+            tree.goto(f"http://127.0.0.1:{side_port}/#/claude/{arch_id}")
+            tree.wait_for_function("() => document.getElementById('bar') && !document.getElementById('bar').hidden && /Shelved/.test(document.getElementById('title').textContent)", timeout=8000)
+            check("a thread whose turn ended shows no dock", tree.evaluate("() => document.getElementById('dock').hidden"))
+            tree.goto(f"http://127.0.0.1:{side_port}/")
+            tree.wait_for_selector(".day-toggle[aria-expanded=false]", timeout=8000)
+            days = lambda: tree.evaluate("() => [...document.querySelectorAll('.day-toggle')].map(b => [b.querySelector('.day-name').textContent, b.getAttribute('aria-expanded'), b.querySelector('.day-count').textContent])")
+            names = [t for t, _ in every()]
+            check("only today's group starts open", days()[0][:2] == ["today", "true"] and all(d[1] == "false" for d in days()[1:]) and "Thread from last week" not in names, [days(), names])
+            check("a folded date shows how many threads it holds", days()[-1][2] == "1", days())
+            tree.locator(".day-toggle").last.click()
+            tree.wait_for_function("() => [...document.querySelectorAll('.sess-title')].some(t => t.textContent === 'Thread from last week')", timeout=3000)
+            tree.reload()
+            tree.wait_for_selector(".day-toggle", timeout=8000)
+            tree.wait_for_function("() => [...document.querySelectorAll('.sess-title')].some(t => t.textContent === 'Thread from last week')", timeout=8000)
+            check("an opened date stays open after a reload", days()[-1][1] == "true", days())
+            tree.locator(".day-toggle").first.click()
+            tree.wait_for_function("() => document.querySelector('.day-toggle').getAttribute('aria-expanded') === 'false'", timeout=3000)
+            check("a click on today folds it", days()[0][1] == "false" and days()[0][2] != "", days())
+            tree.fill("#find", "last week")
+            tree.wait_for_function("() => document.querySelectorAll('#sessions .sess').length === 1", timeout=3000)
+            check("the filter looks inside folded dates", [t for t, _ in every()] == ["Thread from last week"], every())
+            tree.fill("#find", "")
+            tree.locator(".day-toggle").first.click()
+            tree.locator(".day-toggle").last.click()
+            tree.screenshot(path=str(OUT / "26-folded-dates.png"))
+            tree.click("#sources button[data-source=claude]")
+            tree.goto(f"http://127.0.0.1:{side_port}/#/claude/{plan_id}")
+            tree.wait_for_selector("#dock .plan li", timeout=8000)
+            tree.click("#expand")
+            tree.reload()
+            tree.wait_for_selector("#dock .plan li", timeout=8000)
+            kept = tree.evaluate("() => [document.querySelector('#sources button[aria-pressed=true]').dataset.source, document.getElementById('expand').getAttribute('aria-pressed'), [...document.querySelectorAll('#sessions .sess-title')].some(t => t.textContent === 'Design the simulator'), !!document.querySelector('.transcript .node[data-k=tool]')]")
+            check("the source filter and the expand mode come back after a reload", kept == ["claude", "true", False, True], kept)
+            tree.click("#expand")
+            tree.click("#sources button[data-source=all]")
+            tree.goto(f"http://127.0.0.1:{side_port}/")
+            tree.wait_for_selector(".sess[data-child]", timeout=8000)
+            edge = "() => { const l = document.getElementById('sessions'); return [l.hasAttribute('data-full'), getComputedStyle(l.lastElementChild).borderBottomColor] }"
+            short = tree.evaluate(edge)
+            size = tree.viewport_size
+            tree.set_viewport_size({"width": size["width"], "height": 420})
+            tree.wait_for_function("() => document.getElementById('sessions').hasAttribute('data-full')", timeout=3000)
+            full = tree.evaluate(edge)
+            check("the last row keeps its border in a short list and drops it when the list reaches the footer", short[0] is False and short[1] != "rgba(0, 0, 0, 0)" and full == [True, "rgba(0, 0, 0, 0)"], [short, full])
+            tree.screenshot(path=str(OUT / "27-list-end.png"))
+            tree.set_viewport_size(size)
+            tree.goto(f"http://127.0.0.1:{side_port}/")
+            tree.wait_for_selector(".sess[data-child]", timeout=8000)
             tree.fill("#find", "Hypatia")
             tree.wait_for_function("() => document.querySelectorAll('#sessions .sess').length === 1", timeout=3000)
             check("the filter finds a subagent thread by itself", titles() == [["Hypatia", False]], titles())

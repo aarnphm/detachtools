@@ -53,11 +53,74 @@ To run the server by hand: `bun server/main.ts`. `--watch` rebuilds the page whe
 
 In the session list each row shows the mark of its source (Claude, OpenAI for Codex, Gemini for Argon; the paths are in `ui/icons.ts`, from simple-icons 13.21.0) and the session's directory as a path from `~`. A path too long for the row loses its start, so the last folders stay readable.
 
-A Claude session that published an artifact shows it under its row and in the header of the open session, named by the `<title>` of the published file (the folder name when the file is gone). A click opens it on claude.ai in a new tab, and the list filter matches the artifact's title, id and file path. The server finds these in `server/artifacts.ts` from the `Published <file> at https://claude.ai/artifact/<id>` tool results, and reads only the bytes added since its last look. A file named `<id>.orphaned-<n>.jsonl` holds a title and no conversation, and is left out of the list.
+A Claude session that published an artifact shows it under its row and in the header of the open session, named by the `<title>` of the published file (the folder name when the file is gone). A click opens it on claude.ai in a new tab, and the list filter matches the artifact's title, id and file path. The server finds these in `server/artifacts.ts` from the `Published <file> at https://claude.ai/artifact/<id>` tool results, and reads only the bytes added since its last look. It also reads the result of a publish through the claude-artifacts connector (a JSON result with `seq`, `title` and `url`), which is how sessions on a device publish; such an artifact takes the title from that result. A file path from a device does not exist here, so an artifact published there by path is named by its folder. A file named `<id>.orphaned-<n>.jsonl` holds a title and no conversation, and is left out of the list. A Claude session that a scheduled task started (its first record holds `<scheduled-task`) is left out too.
 
-A session started from another one sits under its parent in the list. The parent row gets a fold line (`3 subagents`, or `2 side sessions` for Claude) that opens to the children, indented with a rule at the left. The fold state is kept in the browser, the parent of the open session is always unfolded, and a parent is placed by the newest activity in its group. With text in the filter the list is flat, so a child is found by itself. The parent comes from `parent_thread_id` in a Codex thread's first record, from `parent_conversation_id` in Argon's summaries, and for Claude from the desktop app's records in `~/Library/Application Support/Claude/claude-code-sessions/` (`forkedFromSessionId`, `spawnedFrom`), read in `server/desktop.ts`. Those records also give a Claude session the title it has in the desktop sidebar. A Codex subagent thread with no title is named by its agent nickname, and a scheduled Claude run by its task name.
+A session started from another one sits under its parent in the list. The children are drawn as a tree with the same connectors as the steps of a turn, and they show by default. A shift-click on the parent row hides its children and leaves their count on the row (`+2`); a second shift-click shows them again. The hidden state is kept in the browser, the parent of the open session always shows its children, and a parent is placed by the newest activity in its group. With text in the filter the list is flat, so a child is found by itself. The parent comes from `parent_thread_id` in a Codex thread's first record, from `parent_conversation_id` in Argon's summaries, and for Claude from the desktop app's records in `~/Library/Application Support/Claude/claude-code-sessions/` (`forkedFromSessionId`, `spawnedFrom`), read in `server/desktop.ts`. Those records also give a Claude session the title it has in the desktop sidebar. A Codex subagent thread with no title is named by its agent nickname, and a scheduled Claude run by its task name.
+
+The list leaves out three kinds of Claude session. A scheduled run (its first record holds a `<scheduled-task` prompt) is never listed. A session the desktop app archived (`isArchived` in the same records) is hidden until you press `archived` on the line with the session count; the word is underlined while they show, its tooltip gives the count, the choice is kept in the browser, and an archived row has a gray title. A session that Claude Code moved to another id (a `continued-in` record, written when a CLI session goes to the background) is treated by its content: with a prompt and no reply it is not listed and its link opens the session it continued in, and with replies it sits under that session as its earlier part.
+
+Inside a group there is no line between rows; the line under the last child closes the group.
+
+### Artifacts and pages beside the thread
+
+A click on an artifact in the header of an open session shows it in the side panel; cmd-click opens it on its site. claude.ai and chatgpt.com refuse to be framed by this extension, so the panel shows the local source:
+
+- A Claude artifact shows the published file from disk in a frame with `sandbox="allow-scripts allow-popups"`. The frame has no origin, so the page cannot call this server's API. The file's folder is served under a token (`/api/artifact-file/<token>/…`) so relative assets load. For a session from a device the server copies the file once per version with `ssh <host> cat` into the mirror's `files/` folder. When the file is gone the panel says so and gives the link.
+- A Codex Page (made with the `chatgpt_space.create_page` tool) is listed like an artifact, from the `openai/resourceActivities` record of the tool result. The panel renders the markdown blocks the session created the page with. Later edits made on chatgpt.com, or through other page tools, are not in the transcript and do not show.
+
+A publish through the claude-artifacts connector names its file in the tool call (`publish_files`), and the collector pairs that call with the result that follows it.
+
+### Threads of one chat
+
+The header of an open session links it to the sessions around it, for every source (Claude desktop forks and spawned sessions, Codex subagent threads, Argon subagent threads, and the earlier part of a continued Claude session). A session that came from another shows `from <parent>`, a plain link. A session with children shows `N threads` and up to six of them by title, oldest first. A click on a child opens its whole transcript in the side panel, so the main thread stays in place; cmd-click opens it alone. The links come from the same `parent` field as the tree in the list.
+
+### Argon
+
+Argon sessions are agy's SQLite files in `~/.gemini/antigravity-cli/`. `argon --tui` keeps its threads there too: its Codex renderer runs with `--remote` and stores no rollouts of its own, so a TUI thread and its subagent threads are ordinary agy conversations. The reader opens a database with `immutable=1` when it has no write-ahead log, and read-only when it has one. When the read-only open fails (agy left a log it never applied, or the server cannot write beside the file), the reader copies the database and its log to `~/.local/state/transcripts/argon-snapshots/` and reads the copy. A failed read is logged to `server.log`. A subagent thread is titled by its role and the first line of its task, and the task shows as its prompt. Threads with no steps and the title-helper runs (a workspace named `argon-title-*`) are left out.
+
+### Other devices
+
+The list can hold Claude and Codex sessions from other machines. Name them in `~/.config/transcripts/devices.json` (or the file in `TRANSCRIPTS_DEVICES`), which stays out of this repo:
+
+```json
+[{ "name": "box", "ssh": "box" }]
+```
+
+`ssh` is a host alias from `~/.ssh/config` that logs in with no prompt (the server runs `ssh -o BatchMode=yes`). At start, and every 60 s while a page is open, `server/devices.ts` asks the host for the size and time of each session file, then copies the ones this machine lacks, or holds an older copy of, into `~/.local/state/transcripts/devices/<name>/` with `tar` over ssh. Subagent files come with their session. A session that also exists here (same id, a compressed or archived Codex thread included) is not copied, so a host that receives this machine's history shows only its own work. The readers, search and live tail then work on the mirror as on local files; a session that is running on the device is at most 60 s behind.
+
+A second row of toggles appears under the sources: `any`, `local`, and one per device. A row from a device shows the device name before its age, and the filter matches the name. The tooltip of a device toggle gives the time of the last pull, or the error when the host could not be reached; the sessions already in the mirror stay listed. Argon sessions and the desktop app's records of a device are not read.
 
 A path to any `.jsonl` or `.db` transcript opens the same way as an id. Ids match from their first four characters.
+
+## Session buttons
+
+The header of an open thread has three buttons: `copy`, the theme mode, and `open`.
+
+- `copy` puts the session id on the clipboard.
+- The theme button shows the mode in use (`auto`, `light` or `dark`) and each click moves to the next one.
+- `open` hands the thread to its desktop app. A Claude session with a desktop record opens as `claude://code/<desktop session id>`. A Claude session with no record opens as `claude://resume?session=<id>`, and the app asks before it imports the CLI session. A Codex thread opens as `codex://threads/<id>`. The button is off for Argon threads and for sessions that live on another device.
+
+## Subagents of a Claude session
+
+The header of a Claude session lists its subagents: the count, the first six by start time, and a `+N` button that shows the rest. A click opens the subagent's transcript beside the thread. The list comes from the `agent-*.meta.json` files beside the session, which also covers the agents a workflow ran (`subagents/workflows/<run>/`). It works the same for a session pulled from another device, since the pull brings those files.
+
+Fork and side-session links come only from the Claude desktop app's records on this machine. A device with no desktop app has no such records, so its sessions link only through `continued-in`.
+
+## Saved view state
+
+The page keeps these in the browser's local storage, so a restart brings them back: the source filter, the device filter, the archived toggle, follow, expand, thinking, the theme, the folded dates, the folded side sessions and the folded task list. The filter text is not kept.
+
+## Date groups
+
+The list groups threads by the date of their newest change. A click on a date folds or shows its threads. Only today starts open. A folded date shows its thread count on the right. The page remembers each date you open or fold. While the filter holds text, every date is open, so a match in a folded date still shows.
+
+## Progress of a live thread
+
+A thread whose turn is still open shows a dock under the transcript.
+
+- The task list comes from the session's own task tools: `update_plan` (Claude desktop and Codex), `TodoWrite`, and `TaskCreate` with `TaskUpdate`. Each step shows as pending, in progress or completed, and the head shows `done/total`. A click on the head folds the list to the step in progress.
+- The status line shows the tool that runs, with its summary and the time since it started. With no tool running it shows `thinking` and the time since the last record.
+- The dock shows while the last record is a prompt, a tool call or a thinking step and the file changed in the last 15 minutes. A reply as the last record means the turn ended, and the dock goes away 30 seconds later.
 
 ## Live updates
 

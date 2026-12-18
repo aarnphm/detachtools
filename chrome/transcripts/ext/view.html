@@ -14,8 +14,9 @@
     <a class="skip" href="#scroll">skip to transcript</a>
     <aside class="rail" aria-label="sessions">
       <header class="rail-head">
-        <h1 class="brand">transcripts</h1>
+        <h1 class="sr">transcripts</h1>
         <span class="conn" id="conn" role="status">connecting</span>
+        <button type="button" class="arch" id="archived" aria-pressed="false" hidden>archived</button>
       </header>
       <div class="find">
         <label class="sr" for="find">filter sessions by title or content, or open a session id or a transcript path</label>
@@ -27,6 +28,7 @@
         <button type="button" data-source="argon" aria-pressed="false">argon</button>
         <button type="button" data-source="codex" aria-pressed="false">codex</button>
       </div>
+      <div class="inst devices" id="devices" role="group" aria-label="device" hidden></div>
       <nav class="sessions" id="sessions" aria-label="session list"></nav>
       <footer class="keys">
         <button type="button" id="keys-open" popovertarget="keys"><kbd>?</kbd> keyboard shortcuts</button>
@@ -45,8 +47,9 @@
             <button type="button" id="think" aria-pressed="true" title="show thinking steps (t)">thinking</button>
           </div>
           <div class="inst" role="group" aria-label="session">
-            <button type="button" id="copy" class="w-copy" title="copy the session id">copy id</button>
-            <button type="button" id="theme" class="w-theme" title="switch between the system, light and dark themes">theme auto</button>
+            <button type="button" id="copy" class="w-copy" title="copy the session id">copy</button>
+            <button type="button" id="theme" class="w-theme" title="theme: follows the system, then light, then dark">auto</button>
+            <button type="button" id="open" class="w-open" title="open this thread in its desktop app" disabled>open</button>
           </div>
         </div>
         <dl class="readout" id="readout"></dl>
@@ -57,6 +60,7 @@
             <div id="mount"></div>
             <div class="state" id="state" role="status"></div>
           </div>
+          <div class="dock" id="dock" aria-label="progress" hidden></div>
           <button type="button" class="lone latest" id="latest" hidden>latest</button>
         </div>
         <aside class="side" id="side" aria-labelledby="side-title" hidden>

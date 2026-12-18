@@ -74,6 +74,7 @@ const exported: Record<string, string | undefined> = {
   TRANSCRIPTS_PORT: process.env.TRANSCRIPTS_PORT,
   TRANSCRIPTS_EXT: process.env.TRANSCRIPTS_EXT,
   TRANSCRIPTS_STATE: process.env.TRANSCRIPTS_STATE,
+  TRANSCRIPTS_DEVICES: process.env.TRANSCRIPTS_DEVICES,
   TRANSCRIPTS_RG: process.env.TRANSCRIPTS_RG ?? Bun.which("rg") ?? undefined,
 }
 const overrides = Object.entries(exported)

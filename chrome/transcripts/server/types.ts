@@ -6,6 +6,12 @@ export interface Artifact {
   file: string
   title: string
   version: number
+  kind?: "page"
+}
+
+export interface Agent {
+  id: string
+  title: string
 }
 
 export interface SessionMeta {
@@ -18,7 +24,11 @@ export interface SessionMeta {
   branch?: string
   model?: string
   parent?: string
+  archived?: boolean
+  app?: string
+  device?: string
   artifacts?: Artifact[]
+  agents?: Agent[]
 }
 
 export interface Hunk {

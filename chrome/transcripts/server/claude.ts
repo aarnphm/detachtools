@@ -3,7 +3,8 @@ import { homedir } from "node:os"
 import { basename, join } from "node:path"
 import { artifactsIn, collect, named } from "./artifacts"
 import { desktop } from "./desktop"
-import type { Artifact, Item, NoteKind, Reader, SessionMeta, ToolItem } from "./types"
+import { devices, mirror } from "./devices"
+import type { Agent, Artifact, Item, NoteKind, Reader, SessionMeta, ToolItem } from "./types"
 import { Tail, capPatch, firstLine, lastMatch, parse, unquote } from "./util"
 
 export const ROOT = join(homedir(), ".claude", "projects")
@@ -71,7 +72,28 @@ function patches(res: any): ToolItem["patch"] {
   )
 }
 
-const peeked = new Map<string, { key: string; meta: SessionMeta }>()
+const SCHEDULED = /"content":\s*"<scheduled-task /
+const CONTINUED = /"continuedInSessionId":"([0-9a-f-]{36})"/g
+const STUB_LIMIT = 1048576
+const peeked = new Map<string, { key: string; meta: SessionMeta; scheduled: boolean; size: number; next?: string; stub: boolean }>()
+const moved = new Map<string, string>()
+
+export function follow(id: string): string {
+  const seen = new Set<string>()
+  let at = id
+  while (moved.has(at) && !seen.has(at)) {
+    seen.add(at)
+    at = moved.get(at)!
+  }
+  return at
+}
+
+async function continued(path: string, size: number): Promise<{ next?: string; stub: boolean }> {
+  const file = Bun.file(path)
+  const next = lastMatch(await file.slice(Math.max(0, size - 65536), size).text(), CONTINUED)
+  if (!next) return { stub: false }
+  return { next, stub: size <= STUB_LIMIT && !(await file.text()).includes('"type":"assistant"') }
+}
 
 async function peek(path: string, size: number, updatedAt: number): Promise<SessionMeta> {
   const file = Bun.file(path)
@@ -109,34 +131,87 @@ async function peek(path: string, size: number, updatedAt: number): Promise<Sess
 
 export async function list(): Promise<SessionMeta[]> {
   const out: SessionMeta[] = []
-  const dirs = await readdir(ROOT).catch(() => [] as string[])
   const app = await desktop()
+  const roots: { root: string; device?: string }[] = [{ root: ROOT }, ...(await devices()).map((d) => ({ root: join(mirror(d.name), ".claude", "projects"), device: d.name }))]
+  const found = await Promise.all(roots.map(async (r) => ({ ...r, dirs: await readdir(r.root).catch(() => [] as string[]) })))
+  const dirs = found.flatMap((r) => r.dirs.map((dir) => ({ root: r.root, device: r.device, dir })))
+  const links: { id: string; next: string; stub: boolean }[] = []
+  const sizes = new Map<string, number>()
   await Promise.all(
-    dirs.map(async (dir) => {
-      const names = await readdir(join(ROOT, dir)).catch(() => [] as string[])
+    dirs.map(async ({ root, device, dir }) => {
+      const names = await readdir(join(root, dir)).catch(() => [] as string[])
       for (const name of names) {
         if (!name.endsWith(".jsonl") || name.includes(".orphaned-")) continue
-        const path = join(ROOT, dir, name)
+        const path = join(root, dir, name)
         const s = await stat(path).catch(() => undefined)
         if (!s?.size) continue
         const key = `${s.mtimeMs}:${s.size}`
         let hit = peeked.get(path)
         if (hit?.key !== key) {
-          hit = { key, meta: await peek(path, s.size, s.mtimeMs) }
+          const start = await Bun.file(path).slice(0, Math.min(s.size, 8192)).text()
+          hit = { key, meta: await peek(path, s.size, s.mtimeMs), scheduled: SCHEDULED.test(start), size: s.size, ...(await continued(path, s.size)) }
           hit.meta.artifacts = await artifactsIn(path, s.size).catch(() => undefined)
           peeked.set(path, hit)
         }
+        if (hit.scheduled) continue
+        sizes.set(hit.meta.id, hit.size)
+        if (hit.next) links.push({ id: hit.meta.id, next: hit.next, stub: hit.stub })
+        if (device) {
+          if (!hit.scheduled) out.push({ ...hit.meta, device })
+          continue
+        }
         const known = app.get(hit.meta.id)
-        out.push(known ? { ...hit.meta, title: known.title || hit.meta.title, parent: known.parent } : hit.meta)
+        out.push(known ? { ...hit.meta, title: known.title || hit.meta.title, parent: known.parent, archived: known.archived || undefined, app: known.local } : hit.meta)
       }
     }),
   )
-  return out
+  moved.clear()
+  const hidden = new Set<string>()
+  const earlier = new Map<string, string>()
+  for (const link of links) {
+    if ((sizes.get(link.next) ?? 0) < 4096) continue
+    if (link.stub) {
+      moved.set(link.id, link.next)
+      hidden.add(link.id)
+    } else earlier.set(link.id, link.next)
+  }
+  const newest = new Map<string, SessionMeta>()
+  for (const m of out) {
+    const other = newest.get(m.id)
+    if (!other || m.updatedAt > other.updatedAt + 1000 || (!m.device && other.device && m.updatedAt >= other.updatedAt - 1000)) newest.set(m.id, m)
+  }
+  return [...newest.values()].filter((m) => !hidden.has(m.id)).map((m) => (earlier.has(m.id) && !m.parent ? { ...m, parent: follow(earlier.get(m.id)!) } : m))
 }
 
-export function agentPath(sessionPath: string, agent: string): string | undefined {
+export async function agentPath(sessionPath: string, agent: string): Promise<string | undefined> {
   if (!/^[\w-]+$/.test(agent)) return undefined
-  return join(sessionPath.replace(/\.jsonl$/, ""), "subagents", `agent-${agent}.jsonl`)
+  const root = join(sessionPath.replace(/\.jsonl$/, ""), "subagents")
+  const flat = join(root, `agent-${agent}.jsonl`)
+  if (await stat(flat).catch(() => undefined)) return flat
+  for await (const rel of new Bun.Glob(`workflows/*/agent-${agent}.jsonl`).scan({ cwd: root })) return join(root, rel)
+  return flat
+}
+
+const agentNotes = new Map<string, { title: string; at: number }>()
+
+async function agentsIn(sessionPath: string): Promise<Agent[]> {
+  const root = join(sessionPath.replace(/\.jsonl$/, ""), "subagents")
+  const out: (Agent & { at: number })[] = []
+  try {
+    for await (const rel of new Bun.Glob("**/agent-*.meta.json").scan({ cwd: root })) {
+      const file = join(root, rel)
+      let note = agentNotes.get(file)
+      if (!note) {
+        const info = parse(await Bun.file(file).text().catch(() => ""))
+        const s = await stat(file).catch(() => undefined)
+        if (!info || !s) continue
+        note = { title: String(info.description ?? info.agentType ?? "subagent"), at: s.birthtimeMs || s.mtimeMs }
+        agentNotes.set(file, note)
+      }
+      out.push({ id: basename(rel).slice("agent-".length, -".meta.json".length), title: note.title, at: note.at })
+    }
+  } catch {}
+  return out.sort((a, b) => a.at - b.at).map(({ id, title }) => ({ id, title }))
 }
 
 export function open(path: string, id: string, sessionPath = path): Reader {
@@ -270,6 +345,13 @@ export function open(path: string, id: string, sessionPath = path): Reader {
         if (rec) handle(rec)
       }
       if (unlinked.size) await link()
+      if (path === sessionPath) {
+        const agents = await agentsIn(sessionPath)
+        if (agents.length !== (meta.agents?.length ?? 0)) {
+          meta.agents = agents
+          metaChanged = true
+        }
+      }
       if (republished) {
         meta.artifacts = await named(published)
         metaChanged = true

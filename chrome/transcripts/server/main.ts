@@ -1,8 +1,10 @@
 import { type FSWatcher, watch } from "node:fs"
 import { stat } from "node:fs/promises"
-import { join } from "node:path"
+import { dirname, join, normalize } from "node:path"
 import * as argon from "./argon"
 import { build } from "./build"
+import { pageMarkdown } from "./artifacts"
+import { deviceStates, devices, fetchFile, mirror, sync } from "./devices"
 import { findNote, warmNotes } from "./notes"
 import { EXT, PORT, ROOT } from "./paths"
 import * as claude from "./claude"
@@ -47,7 +49,7 @@ async function scan() {
       const delta: SessionsDelta = { upsert: [], remove: [] }
       for (const [k, m] of next) {
         const old = sessions.get(k)
-        if (!old || old.updatedAt !== m.updatedAt || old.title !== m.title || old.parent !== m.parent || old.artifacts?.length !== m.artifacts?.length) delta.upsert.push(m)
+        if (!old || old.updatedAt !== m.updatedAt || old.title !== m.title || old.parent !== m.parent || old.archived !== m.archived || old.app !== m.app || old.device !== m.device || old.artifacts?.length !== m.artifacts?.length) delta.upsert.push(m)
       }
       for (const k of sessions.keys()) if (!next.has(k)) delta.remove.push(k)
       sessions = next
@@ -77,6 +79,28 @@ for (const adapter of Object.values(adapters)) {
 }
 setInterval(scheduleScan, 15_000)
 
+const SYNC_MS = 60_000
+async function pull() {
+  if (!(await sync())) return
+  for (const send of listeners) send("devices", deviceStates())
+  await scan()
+}
+setInterval(() => {
+  if (listeners.size || lives.size) void pull()
+}, SYNC_MS)
+
+const served = new Map<string, string>()
+
+async function entryOf(session: SessionMeta, artifact: { id: string; file: string; version: number }): Promise<string | undefined> {
+  if (!artifact.file.startsWith("/")) return undefined
+  if (!session.device) return (await stat(artifact.file).catch(() => undefined))?.isFile() ? artifact.file : undefined
+  const name = artifact.file.slice(artifact.file.lastIndexOf("/") + 1)
+  if (!/^[\w.-]+$/.test(name) || !/^[\w-]+$/.test(artifact.id)) return undefined
+  const copy = join(mirror(session.device), "files", `${artifact.id}-v${artifact.version}`, name)
+  if ((await stat(copy).catch(() => undefined))?.isFile()) return copy
+  return (await fetchFile(session.device, artifact.file, copy)) ? copy : undefined
+}
+
 async function sniff(path: string): Promise<Source | undefined> {
   if (path.endsWith(".db")) return "argon"
   if (!path.endsWith(".jsonl")) return undefined
@@ -88,7 +112,7 @@ async function sniff(path: string): Promise<Source | undefined> {
 async function locate(source: Source, id: string): Promise<string | undefined> {
   if (id.startsWith("/")) return (await sniff(id)) === source && (await stat(id).catch(() => undefined)) ? id : undefined
   if (!sessions.size) await scan()
-  return sessions.get(`${source}/${id}`)?.path
+  return sessions.get(`${source}/${source === "claude" ? claude.follow(id) : id}`)?.path
 }
 
 async function resolve(q: string): Promise<{ source: Source; id: string } | undefined> {
@@ -179,9 +203,9 @@ async function live(source: Source, id: string, agent: string | null): Promise<L
   if (!path) return undefined
   let reader: Reader
   if (source === "claude") {
-    const file = agent ? claude.agentPath(path, agent) : path
+    const file = agent ? await claude.agentPath(path, agent) : path
     if (!file || !(await stat(file).catch(() => undefined))) return undefined
-    reader = claude.open(file, id, path)
+    reader = claude.open(file, claude.follow(id), path)
   } else if (agent) return undefined
   else reader = adapters[source].open(path, id)
   const created = new Live(name, reader)
@@ -223,7 +247,7 @@ async function* searchSessions(params: URLSearchParams, signal: AbortSignal): As
   const detail = Math.min(8, Number(params.get("detail") ?? 0) || 0)
   await scan()
   const all = [...sessions.values()].sort((a, b) => b.updatedAt - a.updatedAt)
-  const files = query.literal ? await filesWith(query.terms, [{ dir: claude.ROOT, depth: 2 }, { dir: join(codex.ROOT, "sessions") }]) : undefined
+  const files = query.literal ? await filesWith(query.terms, [{ dir: claude.ROOT, depth: 2 }, { dir: join(codex.ROOT, "sessions") }, ...(await devices()).flatMap((d) => [{ dir: join(mirror(d.name), ".claude", "projects"), depth: 2 }, { dir: join(mirror(d.name), ".codex", "sessions") }])]) : undefined
   const candidates = (files ? all.filter((m) => m.source === "argon" || files.has(m.path)) : all).slice(0, SEARCH_LIMIT)
   yield { t: "start", candidates: candidates.length, total: all.length }
   let scanned = 0
@@ -334,10 +358,41 @@ async function handle(req: Request): Promise<Response> {
     }
     if (req.method !== "GET") return json({ error: "method not allowed" }, 405)
     if (parts[1] === "health") return json({ ok: true, pid: process.pid })
+    if (parts[1] === "artifact-file") {
+      const entry = served.get(parts[2] ?? "")
+      if (!entry) return new Response("not found", { status: 404 })
+      const root = dirname(entry)
+      const wanted = normalize(join(root, ...parts.slice(3)))
+      if (wanted !== root && !wanted.startsWith(`${root}/`)) return new Response("forbidden", { status: 403 })
+      const file = Bun.file(wanted)
+      if (!(await file.exists())) return new Response("not found", { status: 404 })
+      return new Response(file, { headers: { "content-security-policy": "sandbox allow-scripts allow-popups", "cache-control": "no-store", "x-content-type-options": "nosniff" } })
+    }
+    if (parts[1] === "artifact") {
+      const source = url.searchParams.get("source") ?? ""
+      const id = url.searchParams.get("id") ?? ""
+      if (!isSource(source)) return json({ error: "not found" }, 404)
+      await scan()
+      const listed = sessions.get(`${source}/${id}`)
+      const opened = listed?.artifacts ? undefined : await live(source, id, null)
+      const session = listed ?? opened?.reader.meta
+      const artifact = (listed?.artifacts ?? opened?.reader.meta.artifacts)?.find((a) => a.id === url.searchParams.get("artifact"))
+      if (!session || !artifact) return json({ error: "not found" }, 404)
+      if (artifact.kind === "page") {
+        const page = await pageMarkdown(session.path, artifact.id)
+        return json(page ? { kind: "markdown", ...page } : { kind: "none", reason: "this session did not create the page, so its text is not in the transcript" })
+      }
+      const entry = await entryOf(session, artifact)
+      if (!entry) return json({ kind: "none", reason: artifact.file ? `the published file is not on disk: ${artifact.file}` : "the transcript does not name the published file" })
+      const token = Bun.hash(`${source}/${id}/${artifact.id}`).toString(36)
+      served.set(token, entry)
+      return json({ kind: "html", src: `/api/artifact-file/${token}/${encodeURIComponent(entry.slice(entry.lastIndexOf("/") + 1))}` })
+    }
     if (parts[1] === "sessions" && parts[2] === "stream") {
       await scan()
       return sse(req, cors, (send) => {
         send("sessions", { upsert: [...sessions.values()], remove: [], full: true })
+        send("devices", deviceStates())
         listeners.add(send)
         return () => listeners.delete(send)
       })
@@ -402,3 +457,4 @@ if (process.argv.includes("--watch")) {
 Bun.serve({ hostname: "127.0.0.1", port: PORT, idleTimeout: 255, fetch: (req) => handle(req).catch((e) => new Response(String(e), { status: 500 })) })
 console.log(`transcripts: http://127.0.0.1:${PORT}`)
 void scan()
+void pull()

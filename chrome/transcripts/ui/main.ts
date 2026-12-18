@@ -6,6 +6,7 @@ import { setupSearch } from "./search"
 import { setupToc } from "./toc"
 import { age, dayGroup, rel, stamp } from "./tools"
 import { sourceIcon } from "./icons"
+import { activityOf, elapsed, planOf, type Activity } from "./plan"
 import { Transcript } from "./transcript"
 
 declare const SERVER_COMMAND: string
@@ -16,6 +17,7 @@ declare const chrome: { runtime?: { sendNativeMessage?: (host: string, message: 
 
 const BASE = location.protocol === "chrome-extension:" ? `http://127.0.0.1:${API_PORT}` : ""
 const LIVE_MS = 30_000
+const TURN_MS = 15 * 60_000
 const THEMES = ["auto", "light", "dark"] as const
 type Theme = (typeof THEMES)[number]
 
@@ -30,11 +32,15 @@ const scroll = $("scroll")
 const mount = $("mount")
 const state = $("state")
 const latest = $<HTMLButtonElement>("latest")
+const dock = $("dock")
+const stage = $("stage")
 const followButton = $<HTMLButtonElement>("follow")
 const expandButton = $<HTMLButtonElement>("expand")
 const thinkButton = $<HTMLButtonElement>("think")
 const copyButton = $<HTMLButtonElement>("copy")
+const archiveToggle = $<HTMLButtonElement>("archived")
 const themeButton = $<HTMLButtonElement>("theme")
+const openButton = $<HTMLButtonElement>("open")
 const keymap = $("keys")
 
 const store = {
@@ -54,7 +60,12 @@ const store = {
 
 const sessions = new Map<string, SessionMeta>()
 const rows = new Map<string, HTMLAnchorElement>()
-let source: Source | "all" = "all"
+const SOURCES = ["all", "claude", "argon", "codex"]
+let source: Source | "all" = SOURCES.includes(store.get("source") ?? "") ? (store.get("source") as Source | "all") : "all"
+let showArchived = store.get("archived") === "on"
+let device = store.get("device") ?? "all"
+let deviceNames: string[] = []
+let deviceNotes = new Map<string, string>()
 let online = false
 let current: { source: Source; id: string } | undefined
 let meta: SessionMeta | undefined
@@ -64,7 +75,8 @@ let unseen = 0
 let wasLive = false
 let follow = store.get("follow") !== "off"
 let think = store.get("think") !== "off"
-let expanded = false
+let expanded = store.get("expand") === "on"
+let agentsAll = false
 let waking = false
 let wokeAt = 0
 let hostMissing = false
@@ -173,7 +185,7 @@ async function flash(button: HTMLButtonElement, text: string, rest: string) {
     await navigator.clipboard.writeText(text)
     button.textContent = "copied"
   } catch {
-    button.textContent = "copy failed"
+    button.textContent = "failed"
   }
   setTimeout(() => {
     button.textContent = rest
@@ -190,7 +202,7 @@ const contentHit = (m: SessionMeta) => (contentQuery === find.value.trim() ? con
 function visible(): SessionMeta[] {
   const q = find.value.trim().toLowerCase()
   return [...sessions.values()]
-    .filter((m) => (source === "all" || m.source === source) && (!q || `${m.title} ${m.id} ${m.cwd ?? ""} ${m.source} ${(m.artifacts ?? []).map((a) => `${a.title} ${a.id} ${a.file}`).join(" ")}`.toLowerCase().includes(q) || contentHit(m)))
+    .filter((m) => (showArchived || !m.archived) && (source === "all" || m.source === source) && (device === "all" || (m.device ?? "local") === device) && (!q || `${m.title} ${m.id} ${m.cwd ?? ""} ${m.source} ${m.device ?? ""} ${(m.artifacts ?? []).map((a) => `${a.title} ${a.id} ${a.file}`).join(" ")}`.toLowerCase().includes(q) || contentHit(m)))
     .sort((a, b) => b.updatedAt - a.updatedAt)
 }
 
@@ -222,7 +234,7 @@ function searchContent() {
 }
 
 function artifactLink(a: Artifact): HTMLElement {
-  return h("span", { class: "art", role: "link", "data-href": a.url, title: `${rel(a.file)} · version ${a.version} · opens ${a.url}` }, a.title)
+  return h("span", { class: "art", role: "link", "data-href": a.url, title: `${a.kind === "page" ? "codex page" : `${a.file ? `${rel(a.file)} · ` : ""}version ${a.version}`} · opens ${a.url}` }, a.title)
 }
 
 function artifactLine(artifacts: Artifact[]): HTMLElement {
@@ -235,17 +247,60 @@ interface Entry {
   kids: SessionMeta[]
   open: boolean
   at: number
+  last: boolean
 }
 
-const kidsOpen = new Set<string>()
+const dayPicks = new Map<string, boolean>()
 try {
-  for (const key of JSON.parse(store.get("transcripts:kids") ?? "[]")) kidsOpen.add(String(key))
+  for (const [key, open] of Object.entries(JSON.parse(store.get("transcripts:days") ?? "{}"))) dayPicks.set(key, open === true)
 } catch {}
-const togglers = new Map<string, HTMLButtonElement>()
+const dayHeads = new Map<string, HTMLElement>()
+const dayKey = (t: number) => {
+  const d = new Date(t)
+  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`
+}
+const dayOpen = (key: string, now: number) => find.value.trim() !== "" || (dayPicks.get(key) ?? key === dayKey(now))
+
+function toggleDay(key: string) {
+  const today = dayKey(Date.now())
+  const next = !dayOpen(key, Date.now())
+  if (next === (key === today)) dayPicks.delete(key)
+  else dayPicks.set(key, next)
+  store.set("transcripts:days", JSON.stringify(Object.fromEntries(dayPicks)))
+  renderRail()
+}
+
+function dayHead(key: string, name: string, count: number, open: boolean): HTMLElement {
+  let head = dayHeads.get(key)
+  if (!head) {
+    const button = h("button", { type: "button", class: "day-toggle" }, h("span", { class: "day-name" }), h("span", { class: "day-count" }))
+    button.addEventListener("click", () => toggleDay(key))
+    head = h("h3", { class: "day" }, button)
+    dayHeads.set(key, head)
+  }
+  const button = head.firstElementChild as HTMLButtonElement
+  button.setAttribute("aria-expanded", String(open))
+  button.title = `${count} ${count === 1 ? "thread" : "threads"}, ${open ? "click to fold" : "click to show"}`
+  button.querySelector(".day-name")!.textContent = name
+  button.querySelector(".day-count")!.textContent = open ? "" : String(count)
+  return head
+}
+
+function fitList() {
+  const last = list.lastElementChild
+  const full = !!last && last.getBoundingClientRect().bottom - list.getBoundingClientRect().top + list.scrollTop >= list.clientHeight
+  list.toggleAttribute("data-full", full)
+}
+new ResizeObserver(fitList).observe(list)
+
+const kidsShut = new Set<string>()
+try {
+  for (const key of JSON.parse(store.get("transcripts:kids-shut") ?? "[]")) kidsShut.add(String(key))
+} catch {}
 const parentKey = (m: SessionMeta) => (m.parent && m.parent !== m.id ? `${m.source}/${m.parent}` : undefined)
 
 function arrange(shown: SessionMeta[]): Entry[] {
-  if (find.value.trim()) return shown.map((m) => ({ m, depth: 0, kids: [], open: false, at: m.updatedAt }))
+  if (find.value.trim()) return shown.map((m) => ({ m, depth: 0, kids: [], open: false, at: m.updatedAt, last: false }))
   const inView = new Set(shown.map(keyOf))
   const kids = new Map<string, SessionMeta[]>()
   const roots: SessionMeta[] = []
@@ -253,13 +308,6 @@ function arrange(shown: SessionMeta[]): Entry[] {
     const up = parentKey(m)
     if (up && inView.has(up)) kids.set(up, [...(kids.get(up) ?? []), m])
     else roots.push(m)
-  }
-  const forced = new Set<string>()
-  for (let at = current ? sessions.get(keyOf(current)) : undefined, hops = 0; at && hops < 16; hops++) {
-    const up = parentKey(at)
-    if (!up) break
-    forced.add(up)
-    at = sessions.get(up)
   }
   const latest = new Map<string, number>()
   const span = (m: SessionMeta, seen: Set<string>): number => {
@@ -273,14 +321,14 @@ function arrange(shown: SessionMeta[]): Entry[] {
   for (const root of roots) span(root, new Set())
   const out: Entry[] = []
   const placed = new Set<string>()
-  const place = (m: SessionMeta, depth: number, at: number) => {
+  const place = (m: SessionMeta, depth: number, at: number, last = false) => {
     const key = keyOf(m)
     if (placed.has(key)) return
     placed.add(key)
     const mine = kids.get(key) ?? []
-    const open = mine.length > 0 && (kidsOpen.has(key) || forced.has(key))
-    out.push({ m, depth, kids: mine, open, at })
-    if (open) for (const kid of mine) place(kid, depth + 1, at)
+    const open = mine.length > 0 && !kidsShut.has(key)
+    out.push({ m, depth, kids: mine, open, at, last })
+    if (open) mine.forEach((kid, i) => place(kid, depth + 1, at, i === mine.length - 1))
   }
   for (const root of roots.sort((a, b) => latest.get(keyOf(b))! - latest.get(keyOf(a))!)) place(root, 0, latest.get(keyOf(root))!)
   const hidden = new Set<string>()
@@ -296,41 +344,39 @@ function arrange(shown: SessionMeta[]): Entry[] {
   return out
 }
 
-function toggler(entry: Entry, now: number): HTMLButtonElement {
-  const key = keyOf(entry.m)
-  let button = togglers.get(key)
-  if (!button) {
-    button = h("button", { type: "button", class: "sess-kids", "data-key": key })
-    button.addEventListener("click", () => {
-      if (button!.getAttribute("aria-expanded") === "true") kidsOpen.delete(key)
-      else kidsOpen.add(key)
-      store.set("transcripts:kids", JSON.stringify([...kidsOpen]))
-      renderRail()
-    })
-    togglers.set(key, button)
-  }
+function hiddenKids(entry: Entry): HTMLElement {
   const n = entry.kids.length
   const word = entry.m.source === "claude" ? (n === 1 ? "side session" : "side sessions") : n === 1 ? "subagent" : "subagents"
-  const live = entry.kids.some((kid) => now - kid.updatedAt < LIVE_MS)
-  button.setAttribute("aria-expanded", String(entry.open))
-  button.style.setProperty("--depth", String(entry.depth))
-  button.replaceChildren(h("span", { class: "caret" }), h("span", null, `${n} ${word}`), live && !entry.open ? h("span", { class: "live" }, "live") : "")
-  return button
+  return h("span", { class: "sess-more", title: `${n} ${word} hidden. shift-click the row to show ${n === 1 ? "it" : "them"}.` }, `+${n}`)
+}
+
+function toggleKids(key: string) {
+  if (kidsShut.has(key)) kidsShut.delete(key)
+  else kidsShut.add(key)
+  store.set("transcripts:kids-shut", JSON.stringify([...kidsShut]))
+  renderRail()
 }
 
 function renderRail() {
+  paintOpen()
   const now = Date.now()
   const shown = arrange(visible())
   const focused = document.activeElement instanceof HTMLAnchorElement ? document.activeElement.dataset.key : undefined
   const nodes: Node[] = []
   let group = ""
-  for (const entry of shown) {
+  let open = true
+  const counts = new Map<string, number>()
+  for (const entry of shown) if (entry.depth === 0) counts.set(dayKey(entry.at), (counts.get(dayKey(entry.at)) ?? 0) + 1)
+  for (const [at, entry] of shown.entries()) {
     const m = entry.m
-    const name = dayGroup(entry.at, now)
-    if (name !== group) {
-      group = name
-      nodes.push(h("h3", { class: "day" }, name))
+    const below = shown[at + 1]?.depth ?? 0
+    const day = dayKey(entry.at)
+    if (day !== group) {
+      group = day
+      open = dayOpen(day, now)
+      nodes.push(dayHead(day, dayGroup(entry.at, now), counts.get(day) ?? 0, open))
     }
+    if (!open) continue
     const key = keyOf(m)
     let row = rows.get(key)
     if (!row) {
@@ -341,11 +387,12 @@ function renderRail() {
     const project = m.cwd ? rel(m.cwd) : ""
     const hit = contentHit(m)
     row.href = hit ? `${hrefOf(m)}?find=${encodeURIComponent(contentQuery)}` : hrefOf(m)
-    row.children[0].textContent = m.title
+    row.querySelector(".sess-title")!.textContent = m.title
     row.title = m.title
-    row.children[1].replaceChildren(
+    row.querySelector(".sess-meta")!.replaceChildren(
       sourceIcon(m.source),
       h("span", { class: "proj", title: project || undefined }, h("bdi", null, project)),
+      m.device ? h("span", { class: "dev", title: `on ${m.device}` }, m.device) : "",
       hit
         ? h("span", null, `${hit.hits} ${hit.hits === 1 ? "match" : "matches"}`)
         : live
@@ -360,8 +407,13 @@ function renderRail() {
     else row.removeAttribute("aria-current")
     row.style.setProperty("--depth", String(entry.depth))
     row.toggleAttribute("data-child", entry.depth > 0)
+    row.toggleAttribute("data-last", entry.last)
+    row.toggleAttribute("data-inset", below > 0)
+    row.toggleAttribute("data-archived", !!m.archived)
+    if (entry.kids.length) row.setAttribute("aria-expanded", String(entry.open))
+    else row.removeAttribute("aria-expanded")
+    if (entry.kids.length && !entry.open) row.querySelector(".sess-meta")!.lastElementChild!.before(hiddenKids(entry))
     nodes.push(row)
-    if (entry.kids.length) nodes.push(toggler(entry, now))
   }
   if (!shown.length && online) {
     const q = find.value.trim()
@@ -373,9 +425,62 @@ function renderRail() {
     list.replaceChildren(...nodes)
     if (focused) rows.get(focused)?.focus({ preventScroll: true })
   }
+  fitList()
+  let archived = 0
+  for (const m of sessions.values()) if (m.archived) archived++
+  archiveToggle.hidden = !archived
+  archiveToggle.setAttribute("aria-pressed", String(showArchived))
+  archiveToggle.title = `${archived} archived, ${showArchived ? "shown" : "hidden"}`
   const searched = contentQuery !== "" && contentQuery === find.value.trim()
-  conn.textContent = !online ? "offline" : contentBusy ? "searching" : searched ? `${contentHits.size} with matches` : `${sessions.size} sessions`
+  conn.textContent = !online ? "offline" : contentBusy ? "searching" : searched ? `${contentHits.size} with matches` : `${sessions.size - (showArchived ? 0 : archived)} sessions`
   conn.dataset.state = online ? "online" : "offline"
+}
+
+const THREADS_SHOWN = 6
+
+function paintSources() {
+  for (const b of $("sources").querySelectorAll<HTMLButtonElement>("button[data-source]")) b.setAttribute("aria-pressed", String(b.dataset.source === source))
+}
+
+function agentsCell(): HTMLElement | string {
+  const agents = meta?.agents ?? []
+  if (!agents.length) return ""
+  const shown = agentsAll ? agents : agents.slice(0, THREADS_SHOWN)
+  const rest = agents.length - shown.length
+  return h(
+    "div",
+    { class: "threads agents" },
+    h("dt", { class: "sr" }, "subagents"),
+    h(
+      "dd",
+      null,
+      h("span", { class: "thread-label" }, agents.length === 1 ? "subagent" : `${agents.length} subagents`),
+      ...shown.map((a) => h("a", { class: "thread", href: "#", "data-agent": a.id, "data-title": a.title, title: `${a.title} · opens beside this thread` }, a.title)),
+      rest > 0 ? h("button", { type: "button", class: "thread-more", "data-more": "agents", title: "show every subagent" }, `+${rest}`) : "",
+    ),
+  )
+}
+
+function threadsCell(): HTMLElement | string {
+  if (!current) return ""
+  const here = sessions.get(keyOf(current))
+  const parent = here?.parent ? sessions.get(keyOf({ source: here.source, id: here.parent })) : undefined
+  const kids = [...sessions.values()].filter((m) => m.source === current!.source && m.parent === current!.id && (showArchived || !m.archived)).sort((a, b) => a.updatedAt - b.updatedAt)
+  if (!parent && !kids.length) return ""
+  const link = (m: SessionMeta, side: boolean) => h("a", { class: "thread", href: hrefOf(m), title: side ? `${m.title} · opens beside this thread; cmd-click opens it alone` : `${m.title} · the thread this one came from`, ...(side ? { "data-thread": keyOf(m) } : {}) }, m.title)
+  const rest = kids.slice(THREADS_SHOWN)
+  return h(
+    "div",
+    { class: "threads" },
+    h("dt", { class: "sr" }, "threads"),
+    h(
+      "dd",
+      null,
+      ...(parent ? [h("span", { class: "thread-label" }, "from"), link(parent, false)] : []),
+      ...(kids.length ? [h("span", { class: "thread-label" }, kids.length === 1 ? "thread" : `${kids.length} threads`), ...kids.slice(0, THREADS_SHOWN).map((m) => link(m, true))] : []),
+      rest.length ? h("span", { class: "thread-label", title: rest.map((m) => m.title).join("\n") }, `+${rest.length}`) : "",
+    ),
+  )
 }
 
 function renderBar() {
@@ -383,6 +488,7 @@ function renderBar() {
   bar.hidden = false
   state.replaceChildren()
   const name = sessions.get(keyOf(current))?.title ?? meta.title
+  const arts = sessions.get(keyOf(current))?.artifacts ?? meta.artifacts
   title.textContent = name
   title.title = name
   document.title = `${name} · transcripts`
@@ -394,14 +500,16 @@ function renderBar() {
     cell("directory", meta.cwd ? rel(meta.cwd) : undefined),
     cell("branch", meta.branch && meta.branch !== "HEAD" ? meta.branch : undefined),
     cell("model", meta.model),
-    meta.artifacts?.length
+    arts?.length
       ? h(
           "div",
           { class: "arts" },
           h("dt", { class: "sr" }, "artifacts"),
-          h("dd", null, sourceIcon("artifact", "artifacts"), ...meta.artifacts.map((a) => h("a", { class: "art", href: a.url, target: "_blank", rel: "noopener", title: `${rel(a.file)} · version ${a.version}` }, a.title))),
+          h("dd", null, sourceIcon("artifact", "artifacts"), ...arts.map((a) => h("a", { class: "art", href: a.url, target: "_blank", rel: "noopener", "data-art": a.id, title: `${a.kind === "page" ? "codex page" : `${a.file ? `${rel(a.file)} · ` : ""}version ${a.version}`} · opens beside this thread; cmd-click opens ${a.kind === "page" ? "chatgpt.com" : "claude.ai"}` }, a.title))),
         )
       : "",
+    threadsCell(),
+    agentsCell(),
     cell("turns", `${tx.turns} ${tx.turns === 1 ? "turn" : "turns"}`),
     cell("tool calls", `${tx.steps} ${tx.steps === 1 ? "tool call" : "tool calls"}`),
     h(
@@ -413,6 +521,37 @@ function renderBar() {
   )
   if (wasLive && !live) tx.refresh()
   wasLive = live
+  renderDock()
+}
+
+let activity: Activity | undefined
+let planShut = store.get("plan") === "shut"
+
+function renderDock() {
+  const stick = follow && atBottom()
+  const items = meta && streamUp ? tx.list() : []
+  const now = Date.now()
+  const recent = !!meta && now - meta.updatedAt < TURN_MS
+  activity = meta && recent ? activityOf(items, meta.updatedAt, meta.cwd) : undefined
+  const steps = activity || isLive() ? planOf(items) : []
+  const nodes: Node[] = []
+  if (steps.length) {
+    const done = steps.filter((s) => s.status === "completed").length
+    const head = h("button", { type: "button", class: "plan-head", "aria-expanded": String(!planShut), title: planShut ? "show the task list" : "fold the task list" }, h("span", null, "tasks"), h("span", { class: "plan-count" }, `${done}/${steps.length}`))
+    head.addEventListener("click", () => {
+      planShut = !planShut
+      store.set("plan", planShut ? "shut" : "open")
+      renderDock()
+    })
+    nodes.push(head)
+    const shown = planShut ? steps.filter((s) => s.status === "in_progress") : steps
+    if (shown.length) nodes.push(h("ol", { class: "plan" }, ...shown.map((s) => h("li", { "data-status": s.status }, h("span", { class: "sr" }, `${s.status.replace("_", " ")}: `), s.text))))
+  }
+  if (activity) nodes.push(h("p", { class: "doing" }, h("span", { class: "live" }, activity.verb), activity.detail ? h("span", { class: "doing-detail" }, activity.detail) : "", h("span", { class: "doing-time", id: "doing-time" }, elapsed(now - activity.since))))
+  dock.hidden = !nodes.length
+  dock.replaceChildren(h("div", { class: "dock-in" }, ...nodes))
+  stage.style.setProperty("--dock", `${dock.hidden ? 0 : dock.offsetHeight}px`)
+  if (stick) scroll.scrollTop = scroll.scrollHeight
 }
 
 const atBottom = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 96
@@ -455,7 +594,7 @@ function open(next: { source: Source; id: string }, query?: string) {
   pendingFind = query
   tx.openRuns.clear()
   tx.openSteps.clear()
-  expanded = false
+  agentsAll = false
   paintControls()
   setRail(false)
   renderRail()
@@ -475,9 +614,16 @@ function open(next: { source: Source; id: string }, query?: string) {
     const first = !meta
     const top = scroll.scrollTop
     meta = snap.meta
+    paintOpen()
+    if (meta && current && meta.id !== current.id && meta.source === current.source && !current.id.startsWith("/")) {
+      current = { source: current.source, id: meta.id }
+      history.replaceState(null, "", hrefOf(current))
+      renderRail()
+    }
     streamUp = true
     performance.mark("transcripts:reset")
     tx.reset(snap.items)
+    if (expanded) tx.expand(true)
     performance.measure("transcripts:render", "transcripts:reset")
     if (!mount.contains(tx.el)) mount.replaceChildren(tx.el)
     toc.refresh()
@@ -544,6 +690,13 @@ function connect() {
   listStream?.close()
   const es = new EventSource(`${BASE}/api/sessions/stream`)
   listStream = es
+  es.addEventListener("devices", (event) => {
+    const states: { name: string; syncedAt?: number; error?: string }[] = JSON.parse((event as MessageEvent).data)
+    deviceNames = states.map((d) => d.name)
+    deviceNotes = new Map(states.map((d) => [d.name, d.error ? `last pull failed: ${d.error}` : d.syncedAt ? `pulled ${stamp(d.syncedAt)}` : "not pulled yet"]))
+    renderDevices()
+    renderRail()
+  })
   es.addEventListener("sessions", (event) => {
     const delta: SessionsDelta & { full?: boolean } = JSON.parse((event as MessageEvent).data)
     if (delta.full) sessions.clear()
@@ -565,11 +718,29 @@ function connect() {
   })
 }
 
+function appLink(): { href: string; app: string } | undefined {
+  if (!current) return
+  const id = current.id.startsWith("/") ? meta?.id : current.id
+  if (!id) return
+  const known = sessions.get(`${current.source}/${id}`)
+  if (known?.device) return
+  if (current.source === "claude") return { app: "Claude", href: known?.app ? `claude://code/${known.app}` : `claude://resume?session=${encodeURIComponent(id)}` }
+  if (current.source === "codex") return { app: "Codex", href: `codex://threads/${encodeURIComponent(id)}` }
+}
+
+function paintOpen() {
+  const link = appLink()
+  openButton.disabled = !link
+  openButton.dataset.href = link?.href ?? ""
+  openButton.title = link ? `open this thread in the ${link.app} desktop app` : current ? "this thread has no desktop app on this machine" : "open this thread in its desktop app"
+}
+
 function paintControls() {
   followButton.setAttribute("aria-pressed", String(follow))
   expandButton.setAttribute("aria-pressed", String(expanded))
   thinkButton.setAttribute("aria-pressed", String(think))
-  themeButton.textContent = `theme ${theme}`
+  themeButton.textContent = theme
+  paintOpen()
   document.body.dataset.think = think ? "on" : "off"
   if (theme === "auto") delete document.documentElement.dataset.theme
   else document.documentElement.dataset.theme = theme
@@ -584,6 +755,7 @@ function toggleFollow() {
 
 function toggleExpand() {
   expanded = !expanded
+  store.set("expand", expanded ? "on" : "off")
   tx.expand(expanded)
   paintControls()
 }
@@ -656,7 +828,11 @@ function pane(): HTMLElement {
 followButton.addEventListener("click", toggleFollow)
 expandButton.addEventListener("click", toggleExpand)
 thinkButton.addEventListener("click", toggleThink)
-copyButton.addEventListener("click", () => current && flash(copyButton, current.id, "copy id"))
+copyButton.addEventListener("click", () => current && flash(copyButton, current.id, "copy"))
+openButton.addEventListener("click", () => {
+  const link = appLink()
+  if (link) location.href = link.href
+})
 themeButton.addEventListener("click", () => {
   theme = THEMES[(THEMES.indexOf(theme) + 1) % THEMES.length]
   store.set("theme", theme)
@@ -690,11 +866,33 @@ find.addEventListener("keydown", (event) => {
   else void lookup(q)
 })
 
+function renderDevices() {
+  const box = $("devices")
+  if (device !== "all" && device !== "local" && !deviceNames.includes(device)) device = "all"
+  box.hidden = !deviceNames.length
+  box.style.setProperty("--cols", String(deviceNames.length + 2))
+  box.replaceChildren(
+    ...["all", "local", ...deviceNames].map((name) =>
+      h("button", { type: "button", "data-device": name, "aria-pressed": String(name === device), title: name === "all" ? "sessions on every device" : name === "local" ? "sessions on this machine" : `sessions on ${name}; ${deviceNotes.get(name) ?? ""}` }, name === "all" ? "any" : name),
+    ),
+  )
+}
+
+$("devices").addEventListener("click", (event) => {
+  const button = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-device]")
+  if (!button) return
+  device = button.dataset.device ?? "all"
+  store.set("device", device)
+  renderDevices()
+  renderRail()
+})
+
 $("sources").addEventListener("click", (event) => {
   const button = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-source]")
   if (!button) return
   source = button.dataset.source as Source | "all"
-  for (const b of $("sources").querySelectorAll("button")) b.setAttribute("aria-pressed", String(b === button))
+  store.set("source", source)
+  paintSources()
   renderRail()
 })
 
@@ -791,6 +989,11 @@ document.addEventListener("click", (event) => {
   if (noteLink) {
     return panel.open({ kind: "note", target: noteLink.dataset.note ?? "", anchor: noteLink.dataset.anchor, from: noteLink.closest<HTMLElement>("[data-path]")?.dataset.path })
   }
+  const parent = event.shiftKey ? origin.closest<HTMLElement>(".sess[aria-expanded]") : null
+  if (parent) {
+    event.preventDefault()
+    return toggleKids(parent.dataset.key ?? "")
+  }
   const art = origin.closest<HTMLElement>(".sess-art .art")
   if (art) {
     event.preventDefault()
@@ -799,8 +1002,31 @@ document.addEventListener("click", (event) => {
   }
   const raw = origin.closest<HTMLElement>(".turn-raw")
   if (raw && tx.el.contains(raw)) return panel.open({ kind: "raw", turn: Number(raw.dataset.turn) })
-  const agent = origin.closest<HTMLElement>(".agent-open")
-  if (agent) return panel.open({ kind: "agent", agent: agent.dataset.agent ?? "", title: agent.dataset.title ?? "" })
+  const agent = origin.closest<HTMLElement>(".agent-open, a[data-agent]")
+  const shown = origin.closest<HTMLAnchorElement>(".arts a[data-art]")
+  if (shown && current && !event.metaKey && !event.ctrlKey && !event.shiftKey) {
+    const artifact = (sessions.get(keyOf(current))?.artifacts ?? meta?.artifacts)?.find((a) => a.id === shown.dataset.art)
+    if (artifact) {
+      event.preventDefault()
+      return panel.open({ kind: "artifact", source: current.source, id: current.id, artifact })
+    }
+  }
+  const thread = origin.closest<HTMLAnchorElement>("a[data-thread]")
+  if (thread && !event.metaKey && !event.ctrlKey && !event.shiftKey) {
+    const m = sessions.get(thread.dataset.thread ?? "")
+    if (m) {
+      event.preventDefault()
+      return panel.open({ kind: "session", source: m.source, id: m.id, title: m.title })
+    }
+  }
+  if (origin.closest("[data-more=agents]")) {
+    agentsAll = true
+    return renderBar()
+  }
+  if (agent) {
+    event.preventDefault()
+    return panel.open({ kind: "agent", agent: agent.dataset.agent ?? "", title: agent.dataset.title ?? "" })
+  }
   const link = origin.closest<HTMLAnchorElement>("a[data-jump]")
   if (!link) return
   event.preventDefault()
@@ -819,8 +1045,13 @@ setInterval(() => {
   renderRail()
   if (meta) renderBar()
 }, 10_000)
+setInterval(() => {
+  const cell = document.getElementById("doing-time")
+  if (cell && activity) cell.textContent = elapsed(Date.now() - activity.since)
+}, 1000)
 
 paintControls()
+paintSources()
 connect()
 setTimeout(() => {
   if (!online) {
@@ -828,3 +1059,9 @@ setTimeout(() => {
     showOffline()
   }
 }, 1200)
+
+archiveToggle.addEventListener("click", () => {
+  showArchived = !showArchived
+  store.set("archived", showArchived ? "on" : "off")
+  renderRail()
+})

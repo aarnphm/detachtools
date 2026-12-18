@@ -1,6 +1,8 @@
 import { stat } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, join } from "node:path"
+import { artifactsIn } from "./artifacts"
+import { devices, mirror } from "./devices"
 import type { Item, Reader, SessionMeta } from "./types"
 import { Tail, capPatch, firstLine, lastMatch, parse, parseUnified, unquote } from "./util"
 
@@ -11,9 +13,9 @@ const STRING = '((?:[^"\\\\]|\\\\.)*)'
 const AUTO_REVIEW = /"thread_source":"guardian_review"|"model":"codex-auto-review"/
 const peeked = new Map<string, { key: string; cwd?: string; prompt?: string; review: boolean; parent?: string; nick?: string }>()
 
-async function names(): Promise<Map<string, string>> {
+async function names(root = ROOT): Promise<Map<string, string>> {
   const out = new Map<string, string>()
-  const text = await Bun.file(join(ROOT, "session_index.jsonl")).text().catch(() => "")
+  const text = await Bun.file(join(root, "session_index.jsonl")).text().catch(() => "")
   for (const line of text.split("\n")) {
     const rec = line ? parse(line) : undefined
     if (rec?.id && rec.thread_name) out.set(rec.id, rec.thread_name)
@@ -27,11 +29,25 @@ function texts(content: unknown): string {
 }
 
 export async function list(): Promise<SessionMeta[]> {
-  const titles = await names()
+  const newest = new Map<string, SessionMeta>()
+  for (const m of await listIn(ROOT)) newest.set(m.id, m)
+  for (const d of await devices()) {
+    for (const m of await listIn(join(mirror(d.name), ".codex"), d.name)) {
+      const other = newest.get(m.id)
+      if (!other || m.updatedAt > other.updatedAt + 1000) newest.set(m.id, m)
+    }
+  }
+  return [...newest.values()]
+}
+
+async function listIn(root: string, device?: string): Promise<SessionMeta[]> {
+  const titles = await names(root)
   const out: SessionMeta[] = []
   const glob = new Bun.Glob("**/rollout-*.jsonl")
-  for await (const rel of glob.scan({ cwd: SESSIONS })) {
-    const path = join(SESSIONS, rel)
+  const sessions = join(root, "sessions")
+  if (!(await stat(sessions).catch(() => undefined))) return out
+  for await (const rel of glob.scan({ cwd: sessions })) {
+    const path = join(sessions, rel)
     const s = await stat(path).catch(() => undefined)
     if (!s?.size) continue
     const id = basename(path, ".jsonl").slice(-36)
@@ -51,7 +67,7 @@ export async function list(): Promise<SessionMeta[]> {
       peeked.set(path, hit)
     }
     if (hit.review) continue
-    out.push({ source: "codex", id, title: titles.get(id) ?? hit.prompt ?? hit.nick ?? id.slice(0, 8), path, updatedAt: s.mtimeMs, cwd: hit.cwd, parent: hit.parent })
+    out.push({ source: "codex", id, title: titles.get(id) ?? hit.prompt ?? hit.nick ?? id.slice(0, 8), path, updatedAt: s.mtimeMs, cwd: hit.cwd, parent: hit.parent, device, artifacts: await artifactsIn(path, s.size, true).catch(() => undefined) })
   }
   return out
 }

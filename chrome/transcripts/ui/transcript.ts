@@ -54,6 +54,10 @@ export class Transcript {
     }
   }
 
+  list(): Item[] {
+    return [...this.items.values()]
+  }
+
   expand(open: boolean) {
     for (const run of this.runs) run.toggle(open)
   }

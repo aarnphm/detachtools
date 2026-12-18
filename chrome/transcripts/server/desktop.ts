@@ -10,11 +10,14 @@ interface Record {
   cli?: string
   title?: string
   from?: string
+  archived?: boolean
 }
 
 export interface Desktop {
+  local?: string
   title?: string
   parent?: string
+  archived?: boolean
 }
 
 const seen = new Map<string, Record>()
@@ -33,7 +36,7 @@ export async function desktop(): Promise<Map<string, Desktop>> {
       let rec = seen.get(path)
       if (rec?.key !== key) {
         const data = await Bun.file(path).json().catch(() => undefined)
-        rec = { key, local: data?.sessionId, cli: data?.cliSessionId, title: typeof data?.title === "string" ? data.title : undefined, from: data?.forkedFromSessionId ?? data?.spawnedFrom?.sessionId }
+        rec = { key, local: data?.sessionId, cli: data?.cliSessionId, title: typeof data?.title === "string" ? data.title : undefined, from: data?.forkedFromSessionId ?? data?.spawnedFrom?.sessionId, archived: data?.isArchived === true }
         seen.set(path, rec)
       }
       records.push(rec)
@@ -42,6 +45,6 @@ export async function desktop(): Promise<Map<string, Desktop>> {
   } catch {
     return out
   }
-  for (const rec of records) if (rec.cli) out.set(rec.cli, { title: rec.title, parent: rec.from ? cliOf.get(rec.from) : undefined })
+  for (const rec of records) if (rec.cli) out.set(rec.cli, { local: rec.local, title: rec.title, parent: rec.from ? cliOf.get(rec.from) : undefined, archived: rec.archived })
   return out
 }

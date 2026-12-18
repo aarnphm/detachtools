@@ -1,11 +1,11 @@
 import type { Note } from "../server/notes"
-import type { Snapshot } from "../server/types"
+import type { Artifact, Snapshot } from "../server/types"
 import { h } from "./dom"
 import { note as renderNote } from "./render"
 import { rel, stamp } from "./tools"
 import { type Host, Transcript } from "./transcript"
 
-export type View = { kind: "note"; target: string; anchor?: string; from?: string } | { kind: "agent"; agent: string; title: string } | { kind: "raw"; turn: number } | { kind: "search" }
+export type View = { kind: "note"; target: string; anchor?: string; from?: string } | { kind: "agent"; agent: string; title: string } | { kind: "session"; source: string; id: string; title: string } | { kind: "artifact"; source: string; id: string; artifact: Artifact } | { kind: "raw"; turn: number } | { kind: "search" }
 
 export interface PanelHost extends Host {
   base: string
@@ -75,21 +75,24 @@ export function setupPanel(host: PanelHost) {
     else body.scrollTop = 0
   }
 
-  function showAgent(view: Extract<View, { kind: "agent" }>) {
+  function showAgent(view: Extract<View, { kind: "agent" | "session" }>) {
     const mine = ++seq
-    const ref = host.ref()
-    head(view.title || "subagent", `subagent ${view.agent}`, view.agent)
+    const whole = view.kind === "session"
+    const ref = whole ? { source: view.source, id: view.id } : host.ref()
+    const label = whole ? `${view.source} thread ${view.id.slice(0, 8)}` : `subagent ${view.agent}`
+    const text = whole ? view.id : view.agent
+    head(view.title || "subagent", label, text)
     if (!ref) return message("no session is open")
-    const tx = new Transcript(host, view.agent)
-    const es = new EventSource(`${host.base}/api/stream/${ref.source}/${encodeURIComponent(ref.id)}?agent=${encodeURIComponent(view.agent)}`)
+    const tx = whole ? new Transcript({ ...host, ref: () => ref }) : new Transcript(host, view.agent)
+    const es = new EventSource(`${host.base}/api/stream/${ref.source}/${encodeURIComponent(ref.id)}${whole ? "" : `?agent=${encodeURIComponent(view.agent)}`}`)
     stream = es
-    message("reading the subagent transcript")
+    message(whole ? "reading the thread" : "reading the subagent transcript")
     es.addEventListener("snapshot", (event) => {
       if (mine !== seq) return
       const snap: Snapshot = JSON.parse((event as MessageEvent).data)
       tx.reset(snap.items)
       body.replaceChildren(tx.el)
-      head(view.title || "subagent", [`subagent ${view.agent}`, snap.meta.model, `${tx.steps} tool calls`].filter(Boolean).join(" · "), view.agent)
+      head(view.title || "subagent", [label, snap.meta.model, `${tx.turns} ${tx.turns === 1 ? "turn" : "turns"}`, `${tx.steps} tool calls`].filter(Boolean).join(" · "), text)
     })
     es.addEventListener("upsert", (event) => {
       if (mine !== seq) return
@@ -99,8 +102,41 @@ export function setupPanel(host: PanelHost) {
     })
     es.addEventListener("error", () => {
       if (mine !== seq || es.readyState !== EventSource.CLOSED) return
-      message("the subagent transcript is not on disk", "the step ran, but its transcript file was not found beside the session.")
+      if (whole) message("the thread is not on disk", "its transcript was not found in the session stores.")
+      else message("the subagent transcript is not on disk", "the step ran, but its transcript file was not found beside the session.")
     })
+  }
+
+  async function showArtifact(view: Extract<View, { kind: "artifact" }>) {
+    const mine = ++seq
+    const a = view.artifact
+    const page = a.kind === "page"
+    const where = page ? "chatgpt.com" : "claude.ai"
+    const detail = page ? "codex page" : `artifact · version ${a.version}`
+    const open = () => h("p", { class: "side-open" }, h("a", { href: a.url, target: "_blank", rel: "noopener" }, `open on ${where}`))
+    head(a.title, detail, a.url)
+    const waiting = setTimeout(() => mine === seq && message(page ? "reading the page" : "reading the artifact"), 300)
+    let found: { kind: "html"; src: string } | { kind: "markdown"; title: string; text: string } | { kind: "none"; reason: string }
+    try {
+      found = await host.get(`artifact?${new URLSearchParams({ source: view.source, id: view.id, artifact: a.id })}`)
+    } catch {
+      found = { kind: "none", reason: "the server did not answer" }
+    }
+    clearTimeout(waiting)
+    if (mine !== seq) return
+    if (found.kind === "html") {
+      head(a.title, `${detail} · local copy of the published file`, a.url)
+      body.replaceChildren(open(), h("iframe", { class: "side-frame", src: `${host.base}${found.src}`, sandbox: "allow-scripts allow-popups", title: a.title, referrerpolicy: "no-referrer" }))
+      body.classList.add("framed")
+    } else if (found.kind === "markdown") {
+      head(a.title, `${detail} · as this session created it`, a.url)
+      const article = h("article", { class: "prose" })
+      article.append(renderNote(found.text).body)
+      body.replaceChildren(open(), article)
+      body.scrollTop = 0
+    } else {
+      body.replaceChildren(h("div", { class: "side-state" }, h("p", { class: "side-lead" }, page ? "the page cannot be shown here" : "the artifact cannot be shown here"), h("p", { class: "quiet" }, found.reason), open()))
+    }
   }
 
   function showRaw(view: Extract<View, { kind: "raw" }>) {
@@ -134,10 +170,12 @@ export function setupPanel(host: PanelHost) {
     stream = undefined
     if (current?.kind === "search" && view.kind !== "search") host.search.hidden()
     current = view
+    body.classList.remove("framed")
     side.hidden = false
     copy.disabled = view.kind === "search"
     if (view.kind === "note") void showNote(view)
-    else if (view.kind === "agent") showAgent(view)
+    else if (view.kind === "agent" || view.kind === "session") showAgent(view)
+    else if (view.kind === "artifact") void showArtifact(view)
     else if (view.kind === "raw") showRaw(view)
     else {
       seq++
