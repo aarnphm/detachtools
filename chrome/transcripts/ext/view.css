@@ -340,6 +340,10 @@ input {
   border-top: 1px solid var(--line);
 }
 
+.sessions:not([data-scrolling])::-webkit-scrollbar-thumb:not(:hover):not(:active) {
+  background-color: transparent;
+}
+
 .sessions[data-full] > :last-child {
   border-bottom-color: transparent;
 }

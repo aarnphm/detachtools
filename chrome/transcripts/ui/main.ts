@@ -82,6 +82,7 @@ let wokeAt = 0
 let hostMissing = false
 let listStream: EventSource | undefined
 let pendingFind: string | undefined
+let pendingAgent: { owner: string; agent: string; title: string } | undefined
 let picked: HTMLElement | undefined
 let count = ""
 let leader = 0
@@ -294,14 +295,34 @@ function fitList() {
 }
 new ResizeObserver(fitList).observe(list)
 
+let listQuiet: ReturnType<typeof setTimeout> | undefined
+list.addEventListener(
+  "scroll",
+  () => {
+    list.toggleAttribute("data-scrolling", true)
+    clearTimeout(listQuiet)
+    listQuiet = setTimeout(() => list.removeAttribute("data-scrolling"), 900)
+  },
+  { passive: true },
+)
+
 const kidsShut = new Set<string>()
 try {
   for (const key of JSON.parse(store.get("transcripts:kids-shut") ?? "[]")) kidsShut.add(String(key))
 } catch {}
+interface Row extends SessionMeta {
+  owner?: string
+  agent?: string
+}
+const linkOf = (m: Row) => (m.owner ? hrefOf({ source: m.source, id: m.owner }) : hrefOf(m))
 const parentKey = (m: SessionMeta) => (m.parent && m.parent !== m.id ? `${m.source}/${m.parent}` : undefined)
 
+const RANK: Record<string, number> = { claude: 0, codex: 1, argon: 2 }
+const dayStart = (t: number) => new Date(t).setHours(0, 0, 0, 0)
+const byDayThenSource = (a: { m: SessionMeta; at: number }, b: { m: SessionMeta; at: number }) => dayStart(b.at) - dayStart(a.at) || RANK[a.m.source] - RANK[b.m.source] || b.at - a.at
+
 function arrange(shown: SessionMeta[]): Entry[] {
-  if (find.value.trim()) return shown.map((m) => ({ m, depth: 0, kids: [], open: false, at: m.updatedAt, last: false }))
+  if (find.value.trim()) return shown.map((m) => ({ m, depth: 0, kids: [], open: false, at: m.updatedAt, last: false })).sort(byDayThenSource)
   const inView = new Set(shown.map(keyOf))
   const kids = new Map<string, SessionMeta[]>()
   const roots: SessionMeta[] = []
@@ -309,6 +330,13 @@ function arrange(shown: SessionMeta[]): Entry[] {
     const up = parentKey(m)
     if (up && inView.has(up)) kids.set(up, [...(kids.get(up) ?? []), m])
     else roots.push(m)
+  }
+  const agentKids = new Map<string, Row[]>()
+  for (const m of shown) {
+    if (!m.agents?.length) continue
+    const key = keyOf(m)
+    const rows: Row[] = m.agents.map((a) => ({ source: m.source, id: `${m.id}?agent=${a.id}`, title: a.title, path: "", updatedAt: a.at, cwd: m.cwd, device: m.device, owner: m.id, agent: a.id }))
+    agentKids.set(key, rows)
   }
   const latest = new Map<string, number>()
   const span = (m: SessionMeta, seen: Set<string>): number => {
@@ -326,12 +354,12 @@ function arrange(shown: SessionMeta[]): Entry[] {
     const key = keyOf(m)
     if (placed.has(key)) return
     placed.add(key)
-    const mine = kids.get(key) ?? []
+    const mine = [...(kids.get(key) ?? []), ...(agentKids.get(key) ?? [])]
     const open = mine.length > 0 && !kidsShut.has(key)
     out.push({ m, depth, kids: mine, open, at, last })
     if (open) mine.forEach((kid, i) => place(kid, depth + 1, at, i === mine.length - 1))
   }
-  for (const root of roots.sort((a, b) => latest.get(keyOf(b))! - latest.get(keyOf(a))!)) place(root, 0, latest.get(keyOf(root))!)
+  for (const { m, at } of roots.map((m) => ({ m, at: latest.get(keyOf(m))! })).sort(byDayThenSource)) place(m, 0, at)
   const hidden = new Set<string>()
   const hide = (key: string) => {
     for (const kid of kids.get(key) ?? []) {
@@ -347,7 +375,8 @@ function arrange(shown: SessionMeta[]): Entry[] {
 
 function hiddenKids(entry: Entry): HTMLElement {
   const n = entry.kids.length
-  const word = entry.m.source === "claude" ? (n === 1 ? "side session" : "side sessions") : n === 1 ? "subagent" : "subagents"
+  const agents = entry.kids.filter((kid: Row) => kid.agent).length
+  const word = agents === n || entry.m.source !== "claude" ? (n === 1 ? "subagent" : "subagents") : agents ? "threads" : n === 1 ? "side session" : "side sessions"
   return h("span", { class: "sess-more", title: `${n} ${word} hidden. shift-click the row to show ${n === 1 ? "it" : "them"}.` }, `+${n}`)
 }
 
@@ -381,13 +410,17 @@ function renderRail() {
     const key = keyOf(m)
     let row = rows.get(key)
     if (!row) {
-      row = h("a", { class: "sess", "data-key": key, href: hrefOf(m) }, h("span", { class: "sess-title" }), h("span", { class: "sess-meta" }))
+      row = h("a", { class: "sess", "data-key": key, href: linkOf(m) }, h("span", { class: "sess-title" }), h("span", { class: "sess-meta" }))
+      if ((m as Row).agent) {
+        row.dataset.agent = (m as Row).agent
+        row.dataset.owner = (m as Row).owner
+      }
       rows.set(key, row)
     }
     const live = now - m.updatedAt < LIVE_MS
     const project = m.cwd ? rel(m.cwd) : ""
     const hit = contentHit(m)
-    row.href = hit ? `${hrefOf(m)}?find=${encodeURIComponent(contentQuery)}` : hrefOf(m)
+    row.href = hit ? `${hrefOf(m)}?find=${encodeURIComponent(contentQuery)}` : linkOf(m)
     row.querySelector(".sess-title")!.textContent = m.title
     row.title = m.title
     row.querySelector(".sess-meta")!.replaceChildren(
@@ -635,6 +668,8 @@ function open(next: { source: Source; id: string }, query?: string) {
     else if (first) search.sessionChanged()
     else search.refresh()
     pendingFind = undefined
+    if (first && pendingAgent && current && pendingAgent.owner === current.id) panel.open({ kind: "agent", agent: pendingAgent.agent, title: pendingAgent.title })
+    if (first) pendingAgent = undefined
   })
   es.addEventListener("upsert", (event) => {
     arrived(JSON.parse((event as MessageEvent).data).items)
@@ -990,6 +1025,17 @@ document.addEventListener("click", (event) => {
   const noteLink = origin.closest<HTMLElement>(".notelink")
   if (noteLink) {
     return panel.open({ kind: "note", target: noteLink.dataset.note ?? "", anchor: noteLink.dataset.anchor, from: noteLink.closest<HTMLElement>("[data-path]")?.dataset.path })
+  }
+  const sub = origin.closest<HTMLAnchorElement>("a.sess[data-agent]")
+  if (sub && !event.metaKey && !event.ctrlKey) {
+    const want = { owner: sub.dataset.owner ?? "", agent: sub.dataset.agent ?? "", title: sub.title }
+    if (current && current.id === want.owner && meta) {
+      event.preventDefault()
+      setRail(false)
+      return panel.open({ kind: "agent", agent: want.agent, title: want.title })
+    }
+    pendingAgent = want
+    return
   }
   const parent = event.shiftKey ? origin.closest<HTMLElement>(".sess[aria-expanded]") : null
   if (parent) {

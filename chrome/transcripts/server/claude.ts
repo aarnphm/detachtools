@@ -151,6 +151,8 @@ export async function list(): Promise<SessionMeta[]> {
           const start = await Bun.file(path).slice(0, Math.min(s.size, 8192)).text()
           hit = { key, meta: await peek(path, s.size, s.mtimeMs), scheduled: SCHEDULED.test(start), size: s.size, ...(await continued(path, s.size)) }
           hit.meta.artifacts = await artifactsIn(path, s.size).catch(() => undefined)
+          const agents = await agentsIn(path)
+          if (agents.length) hit.meta.agents = agents
           peeked.set(path, hit)
         }
         if (hit.scheduled) continue
@@ -196,7 +198,7 @@ const agentNotes = new Map<string, { title: string; at: number }>()
 
 async function agentsIn(sessionPath: string): Promise<Agent[]> {
   const root = join(sessionPath.replace(/\.jsonl$/, ""), "subagents")
-  const out: (Agent & { at: number })[] = []
+  const out: Agent[] = []
   try {
     for await (const rel of new Bun.Glob("**/agent-*.meta.json").scan({ cwd: root })) {
       const file = join(root, rel)
@@ -205,13 +207,13 @@ async function agentsIn(sessionPath: string): Promise<Agent[]> {
         const info = parse(await Bun.file(file).text().catch(() => ""))
         const s = await stat(file).catch(() => undefined)
         if (!info || !s) continue
-        note = { title: String(info.description ?? info.agentType ?? "subagent"), at: s.birthtimeMs || s.mtimeMs }
+        note = { title: String(info.description ?? info.agentType ?? "subagent"), at: Math.min(s.birthtimeMs || s.mtimeMs, s.mtimeMs) }
         agentNotes.set(file, note)
       }
       out.push({ id: basename(rel).slice("agent-".length, -".meta.json".length), title: note.title, at: note.at })
     }
   } catch {}
-  return out.sort((a, b) => a.at - b.at).map(({ id, title }) => ({ id, title }))
+  return out.sort((a, b) => a.at - b.at)
 }
 
 export function open(path: string, id: string, sessionPath = path): Reader {

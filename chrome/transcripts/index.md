@@ -108,6 +108,8 @@ The header of an open thread has three buttons: `copy`, the theme mode, and `ope
 
 The header of a Claude session lists its subagents: the count, the first six by start time, and a `+N` button that shows the rest. A click opens the subagent's transcript beside the thread. The list comes from the `agent-*.meta.json` files beside the session, which also covers the agents a workflow ran (`subagents/workflows/<run>/`). It works the same for a session pulled from another device, since the pull brings those files.
 
+The list also hangs each subagent under its session as a child row, open by default like other child threads; shift-click the session row to fold them. A click on a subagent row opens its session with the subagent beside it. A subagent row does not change which date its session sits in.
+
 Fork and side-session links come only from the Claude desktop app's records on this machine. A device with no desktop app has no such records, so its sessions link only through `continued-in`.
 
 ## Saved view state
@@ -117,6 +119,10 @@ The page keeps these in the browser's local storage, so a restart brings them ba
 ## Date groups
 
 The list groups threads by the date of their newest change. A click on a date folds or shows its threads. Only today starts open. A folded date shows its thread count on the right. The page remembers each date you open or fold. While the filter holds text, every date is open, so a match in a folded date still shows.
+
+Inside a date, threads keep one order of sources: Claude, then Codex, then Argon. The newest change sorts threads only within a source, so a live thread does not jump past another source's threads. Child threads stay under their parent.
+
+The list's scrollbar stays hidden at rest. It shows while the list scrolls or the pointer is on it, and hides 0.9 s after the last scroll. Its 8 px gutter stays reserved, so no row moves.
 
 ## Progress of a live thread
 

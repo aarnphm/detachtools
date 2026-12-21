@@ -12,6 +12,7 @@ export interface Artifact {
 export interface Agent {
   id: string
   title: string
+  at: number
 }
 
 export interface SessionMeta {
