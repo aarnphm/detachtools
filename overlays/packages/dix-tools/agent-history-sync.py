@@ -16,11 +16,13 @@ newer on the host and never deletes. Claude project folders are renamed for the
 host's home (-Users-aapham-workspace -> -home-aapham-workspace) so `claude
 --resume` finds them, along with each project's agent memory; history.jsonl
 lines the host lacks are appended, with Claude's project paths rewritten.
-A memory index (MEMORY.md) is merged by line instead: the host keeps the copy
-it last received in ~/.local/state/agent-history-sync/memory, so an entry
-added, edited or deleted on one side survives the other side's changes. An
-entry is identified by the file it links to; if both sides edited it, the newer
-index wins. This assumes one sending machine per host.
+Agent memory goes both ways. A memory index (MEMORY.md) is merged by line on
+the host, which keeps the copy it last received in
+~/.local/state/agent-history-sync/memory, so an entry added, edited or deleted
+on one side survives the other side's changes. An entry is identified by the
+file it links to; if both sides edited it, the newer index wins. The merged
+index then comes back here with the files it links to (newer file wins), unless
+the index here changed during the run. This assumes one sending machine per host.
 Codex rollouts the host has not indexed reset its backfill_state, so Codex
 indexes them on its next start; their cwd is rewritten to the host's home so `codex resume` lists
 them by project (the rollouts keep this machine's paths).
@@ -50,12 +52,14 @@ payload = json.load(sys.stdin)
 def key(line, field):
   try: return json.dumps(json.loads(line)[field], sort_keys=True) if field else line
   except Exception: return line
+def link(line):
+  m = re.match(r"\s*[-*] \[.*?\]\(([^)]+)\)", line)
+  return m and m[1]
 def entries(text):
   "Lines by (link target or text, occurrence)."
   out, seen = {}, {}
   for l in text.splitlines():
-    m = re.match(r"\s*[-*] \[.*?\]\(([^)]+)\)", l)
-    k = m[1] if m else l
+    k = link(l) or l
     seen[k] = seen.get(k, 0) + 1
     out[k, seen[k]] = l
   return out
@@ -79,6 +83,7 @@ def write(path, text):
   tmp = path.with_name(f".{path.name}.sync")
   tmp.write_text(text, encoding="utf-8")
   os.replace(tmp, path)
+back = {}
 for project, mtime, sent in payload["memory"]:
   path = home/".claude/projects"/project/"memory/MEMORY.md"
   last = home/".local/state/agent-history-sync/memory"/f"{project}.md"
@@ -91,6 +96,8 @@ for project, mtime, sent in payload["memory"]:
     os.utime(path, ns=(max(mtime, at),) * 2)
     print(f"{project}/MEMORY.md: merged, {len(here.splitlines())} -> {len(text.splitlines())} lines")
   if sent != base: write(last, sent)
+  files = sorted({k for k in map(link, text.splitlines()) if k and (path.parent/k).is_file()})
+  back[project] = [text, path.stat().st_mtime_ns, files]
 for rel, field, lines in payload["append"]:
   path = home/rel
   have = {key(l, field) for l in path.read_text(errors="replace").splitlines()} if path.exists() else set()
@@ -115,6 +122,7 @@ if db.exists():
   n = c.execute("update threads set cwd = ? || substr(cwd, ?) where cwd = ? or cwd like ? || '/%'", (dst, len(src) + 1, src, src)).rowcount
   c.commit()
   if n: print(f"codex: {n} thread cwds moved to {dst}")
+print("memory " + json.dumps(back))
 '''
 
 def run(*cmd, **kw):
@@ -128,9 +136,9 @@ def git(repo, *args, check=True):
   if check and r.returncode: raise subprocess.CalledProcessError(r.returncode, ["git", *args], r.stdout, r.stderr)
   return r
 
-def rsync(src, host, dst, *extra):
+def rsync(src, dst, *extra, **kw):
   "Transferred file names (directories excluded)."
-  out = run(RSYNC, "-a", "--update", "--copy-dirlinks", "--exclude=.DS_Store", "--out-format=%n", *extra, "-e", SSH_CMD, src, f"{host}:{dst}")
+  out = run(RSYNC, "-a", "--update", "--copy-dirlinks", "--exclude=.DS_Store", "--out-format=%n", *extra, "-e", SSH_CMD, src, dst, **kw)
   return [l for l in out.splitlines() if l and not l.endswith("/")]
 
 def lines(path):
@@ -148,7 +156,24 @@ def claude_projects(host, local_tag, remote_tag, stage):
       (stage/name).symlink_to(d)
       index = d/"memory/MEMORY.md"
       if index.is_file(): memory.append([name, index.stat().st_mtime_ns, index.read_text(encoding="utf-8")])
-  return rsync(f"{stage}/", host, ".claude/projects/", "--exclude=/*/memory/MEMORY.md"), memory
+  return rsync(f"{stage}/", f"{host}:.claude/projects/", "--exclude=/*/memory/MEMORY.md"), memory
+
+def memory_back(host, local_tag, remote_tag, sent, back):
+  "Index lines and linked files written on the host. An index edited here during the run waits for the next one."
+  out = []
+  for name, (text, mtime, files) in back.items():
+    mem = CLAUDE/"projects"/(local_tag + name[len(remote_tag):])/"memory"
+    index = mem/"MEMORY.md"
+    files = [f for f in files if not os.path.isabs(f) and ".." not in Path(f).parts and f != "MEMORY.md"]
+    got = rsync(f"{host}:.claude/projects/{name}/memory/", f"{mem}/", "--files-from=-", input="".join(f + "\n" for f in files)) if files else []
+    if got: out.append(f"{name}/memory: {len(got)} files from host")
+    if text != sent[name] and index.read_text(encoding="utf-8") == sent[name]:
+      tmp = index.with_name(".MEMORY.md.sync")
+      tmp.write_text(text, encoding="utf-8")
+      os.utime(tmp, ns=(mtime, mtime))
+      os.replace(tmp, index)
+      out.append(f"{name}/MEMORY.md: {len(sent[name].splitlines())} -> {len(text.splitlines())} lines from host")
+  return out
 
 def claude_jobs(host, local_tag, remote_tag, remote_home, stage):
   """Finished background jobs, for `claude agents`: state.json with this machine's paths moved to
@@ -170,7 +195,7 @@ def claude_jobs(host, local_tag, remote_tag, remote_home, stage):
     os.utime(out/"state.json", (st.st_atime, st.st_mtime))
     for name in ("timeline.jsonl", "recap.trigger"):
       if (j/name).is_file(): (out/name).symlink_to(j/name)
-  return rsync(f"{stage}/", host, ".claude/jobs/", "--copy-links", "--chmod=F600,D700")
+  return rsync(f"{stage}/", f"{host}:.claude/jobs/", "--copy-links", "--chmod=F600,D700")
 
 def history(host, remote_home):
   local_tag, remote_tag = str(HOME).replace("/", "-"), remote_home.replace("/", "-")
@@ -178,10 +203,10 @@ def history(host, remote_home):
     claude, memory = claude_projects(host, local_tag, remote_tag, Path(tmp)/"projects")
     claude += claude_jobs(host, local_tag, remote_tag, remote_home, Path(tmp)/"jobs")
   ssh(host, "mkdir -p .claude/file-history .claude/jobs .codex/sessions .codex/archived_sessions")
-  if (CLAUDE/"file-history").is_dir(): claude += rsync(f"{CLAUDE}/file-history/", host, ".claude/file-history/")
+  if (CLAUDE/"file-history").is_dir(): claude += rsync(f"{CLAUDE}/file-history/", f"{host}:.claude/file-history/")
   codex = []
   for d in ("sessions", "archived_sessions"):
-    if (CODEX/d).is_dir(): codex += rsync(f"{CODEX}/{d}/", host, f".codex/{d}/")
+    if (CODEX/d).is_dir(): codex += rsync(f"{CODEX}/{d}/", f"{host}:.codex/{d}/")
 
   def rewrite(line):
     j = json.loads(line)
@@ -198,8 +223,9 @@ def history(host, remote_home):
       [".codex/session_index.jsonl", "id", lines(CODEX/"session_index.jsonl")],
     ],
   }
-  report = ssh(host, f"python3 -c {shlex.quote(MERGE)}", input=json.dumps(payload))
-  return [f"claude {len(claude)} files, codex {len(codex)} files", *report.splitlines()]
+  *report, back = ssh(host, f"python3 -c {shlex.quote(MERGE)}", input=json.dumps(payload)).splitlines()
+  report += memory_back(host, local_tag, remote_tag, {name: sent for name, _, sent in memory}, json.loads(back.removeprefix("memory ")))
+  return [f"claude {len(claude)} files, codex {len(codex)} files", *report]
 
 def hub_url(host, name):
   path = f".local/share/agent-sync/{name}.git"
