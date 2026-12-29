@@ -247,6 +247,15 @@ in {
       '';
     };
     configFile = {
+      # The editor repo holds these; bootstrap clones it to ~/.config/nvim.
+      "rex/init.lua" = {
+        source = config.lib.file.mkOutOfStoreSymlink "${config.xdg.configHome}/nvim/rex/init.lua";
+        force = true;
+      };
+      "rex/agents.lua" = {
+        source = config.lib.file.mkOutOfStoreSymlink "${config.xdg.configHome}/nvim/rex/agents.lua";
+        force = true;
+      };
       "gpg-tui/gpg-tui.toml".source = tomlFormat.generate "gpg-tui-config" gpgTuiConfig;
       "karabiner/karabiner.json" = {
         enable = !pkgs.stdenv.hostPlatform.isDarwin;
