@@ -16,6 +16,11 @@ newer on the host and never deletes. Claude project folders are renamed for the
 host's home (-Users-aapham-workspace -> -home-aapham-workspace) so `claude
 --resume` finds them, along with each project's agent memory; history.jsonl
 lines the host lacks are appended, with Claude's project paths rewritten.
+A memory index (MEMORY.md) is merged by line instead: the host keeps the copy
+it last received in ~/.local/state/agent-history-sync/memory, so an entry
+added, edited or deleted on one side survives the other side's changes. An
+entry is identified by the file it links to; if both sides edited it, the newer
+index wins. This assumes one sending machine per host.
 Codex rollouts the host has not indexed reset its backfill_state, so Codex
 indexes them on its next start; their cwd is rewritten to the host's home so `codex resume` lists
 them by project (the rollouts keep this machine's paths).
@@ -38,13 +43,54 @@ HOME = Path.home()
 CLAUDE, CODEX = HOME/".claude", HOME/".codex"
 
 MERGE = r'''
-import json, sqlite3, sys
+import json, os, re, sqlite3, sys
 from pathlib import Path
 home = Path.home()
 payload = json.load(sys.stdin)
 def key(line, field):
   try: return json.dumps(json.loads(line)[field], sort_keys=True) if field else line
   except Exception: return line
+def entries(text):
+  "Lines by (link target or text, occurrence)."
+  out, seen = {}, {}
+  for l in text.splitlines():
+    m = re.match(r"\s*[-*] \[.*?\]\(([^)]+)\)", l)
+    k = m[1] if m else l
+    seen[k] = seen.get(k, 0) + 1
+    out[k, seen[k]] = l
+  return out
+def merge(base, sent, here, sent_newer):
+  if here == base: return sent
+  b, s, h = map(entries, (base, sent, here))
+  out = {}
+  for k, l in h.items():
+    old, new = b.get(k), s.get(k)
+    if new != old and (l == old or (new is not None and sent_newer)): l = new
+    if l is not None: out[k] = l
+  order, prev = list(out), None
+  for k, l in s.items():
+    if k not in h and l != b.get(k):
+      out[k] = l
+      order.insert(order.index(prev) + 1 if prev else 0, k)
+    if k in out: prev = k
+  return "".join(out[k] + "\n" for k in order)
+def write(path, text):
+  path.parent.mkdir(parents=True, exist_ok=True)
+  tmp = path.with_name(f".{path.name}.sync")
+  tmp.write_text(text, encoding="utf-8")
+  os.replace(tmp, path)
+for project, mtime, sent in payload["memory"]:
+  path = home/".claude/projects"/project/"memory/MEMORY.md"
+  last = home/".local/state/agent-history-sync/memory"/f"{project}.md"
+  base = last.read_text(encoding="utf-8") if last.exists() else ""
+  if path.exists(): here, at = path.read_text(encoding="utf-8"), path.stat().st_mtime_ns
+  else: here, at = "", 0
+  text = merge(base, sent, here, mtime > at) if at else sent
+  if text != here:
+    write(path, text)
+    os.utime(path, ns=(max(mtime, at),) * 2)
+    print(f"{project}/MEMORY.md: merged, {len(here.splitlines())} -> {len(text.splitlines())} lines")
+  if sent != base: write(last, sent)
 for rel, field, lines in payload["append"]:
   path = home/rel
   have = {key(l, field) for l in path.read_text(errors="replace").splitlines()} if path.exists() else set()
@@ -91,14 +137,18 @@ def lines(path):
   return [l for l in path.read_text(errors="replace").splitlines() if l.strip()] if path.exists() else []
 
 def claude_projects(host, local_tag, remote_tag, stage):
-  "Stage symlinks named for the host so one rsync renames every project folder."
+  """Stage symlinks named for the host so one rsync renames every project folder.
+  Returns the transferred files and the memory indexes, which the host merges."""
   stage.mkdir(parents=True)
-  root = CLAUDE/"projects"
-  if not root.is_dir(): return []
+  root, memory = CLAUDE/"projects", []
+  if not root.is_dir(): return [], memory
   for d in sorted(root.iterdir()):
     if d.is_dir() and (d.name == local_tag or d.name.startswith(local_tag + "-")):
-      (stage/(remote_tag + d.name[len(local_tag):])).symlink_to(d)
-  return rsync(f"{stage}/", host, ".claude/projects/")
+      name = remote_tag + d.name[len(local_tag):]
+      (stage/name).symlink_to(d)
+      index = d/"memory/MEMORY.md"
+      if index.is_file(): memory.append([name, index.stat().st_mtime_ns, index.read_text(encoding="utf-8")])
+  return rsync(f"{stage}/", host, ".claude/projects/", "--exclude=/*/memory/MEMORY.md"), memory
 
 def claude_jobs(host, local_tag, remote_tag, remote_home, stage):
   """Finished background jobs, for `claude agents`: state.json with this machine's paths moved to
@@ -125,7 +175,7 @@ def claude_jobs(host, local_tag, remote_tag, remote_home, stage):
 def history(host, remote_home):
   local_tag, remote_tag = str(HOME).replace("/", "-"), remote_home.replace("/", "-")
   with tempfile.TemporaryDirectory() as tmp:
-    claude = claude_projects(host, local_tag, remote_tag, Path(tmp)/"projects")
+    claude, memory = claude_projects(host, local_tag, remote_tag, Path(tmp)/"projects")
     claude += claude_jobs(host, local_tag, remote_tag, remote_home, Path(tmp)/"jobs")
   ssh(host, "mkdir -p .claude/file-history .claude/jobs .codex/sessions .codex/archived_sessions")
   if (CLAUDE/"file-history").is_dir(): claude += rsync(f"{CLAUDE}/file-history/", host, ".claude/file-history/")
@@ -141,6 +191,7 @@ def history(host, remote_home):
 
   payload = {
     "homes": [str(HOME), remote_home],
+    "memory": memory,
     "append": [
       [".claude/history.jsonl", None, [rewrite(l) for l in lines(CLAUDE/"history.jsonl")]],
       [".codex/history.jsonl", None, lines(CODEX/"history.jsonl")],
