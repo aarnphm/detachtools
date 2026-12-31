@@ -50,17 +50,13 @@
         "zotero"
         "discord"
         "zoom"
-        "ollama-app"
-        "codex"
         "chatgpt"
         "claude"
         "obsidian"
         "rectangle"
-        "steam"
         "nvidia-nsight-systems"
         "karabiner-elements"
         "zed@preview"
-        "zed"
         "middleclick"
       ]
       ++ lib.optionals enableSbx ["docker/tap/sbx"];
